@@ -1,0 +1,11 @@
+# Clinic API
+fastapi>=0.115,<1
+uvicorn[standard]>=0.30
+cryptography>=42
+python-dotenv>=1.0
+httpx>=0.27
+
+# Voice agent (LiveKit Agents 1.9 + plugins)
+livekit-agents[deepgram,groq,cartesia,elevenlabs,silero,turn-detector]~=1.9.0
+livekit-plugins-noise-cancellation~=0.3
+livekit-api>=1.0

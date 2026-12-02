@@ -1,0 +1,111 @@
+{
+  "clinic": {
+    "name": "Sunrise Multispeciality Clinic",
+    "assistant_name": "Asha",
+    "address": "14, 2nd Cross, Indiranagar, Bengaluru 560038, next to Metro Pillar 112",
+    "phone": "080 4000 1234",
+    "hours": {
+      "weekdays": "Monday to Saturday, 9 AM to 8 PM",
+      "sunday": "Closed on Sundays",
+      "lab": "In-house lab: Monday to Saturday, 8 AM to 6 PM. Fasting samples before 10 AM."
+    },
+    "holidays": ["2026-12-25", "2027-01-01", "2027-01-26"],
+    "min_booking_lead_minutes": 30,
+    "booking_window_days": 30
+  },
+  "faqs": [
+    {"topic": "payment", "answer": "We accept cash, UPI, and all major debit and credit cards. Payment is at the reception after the consultation."},
+    {"topic": "insurance", "answer": "We provide bills and reports for reimbursement claims with all major insurers, including Star Health, HDFC Ergo, and ICICI Lombard. We do not offer cashless treatment."},
+    {"topic": "follow_up", "answer": "A follow-up with the same doctor within 7 days of the first visit is free."},
+    {"topic": "cancellation_policy", "answer": "Appointments can be cancelled or rescheduled free of charge. Please let us know at least 2 hours in advance if you can."},
+    {"topic": "what_to_bring", "answer": "Please bring a photo ID, any previous prescriptions and reports, and arrive 10 minutes early for registration."},
+    {"topic": "parking", "answer": "Free two-wheeler and car parking is available in the basement. The entrance is from the side lane."},
+    {"topic": "walk_ins", "answer": "Walk-ins are welcome, but patients with appointments are seen first, so booking ahead saves waiting time."},
+    {"topic": "lab_tests", "answer": "Blood tests, X-ray, and ECG are available in-house. Reports are usually ready the same evening and are shared on WhatsApp."},
+    {"topic": "pharmacy", "answer": "There is a pharmacy on the ground floor, open from 9 AM to 9 PM."},
+    {"topic": "teleconsultation", "answer": "We currently offer in-person consultations only."},
+    {"topic": "emergency", "answer": "We are an outpatient clinic and do not handle emergencies. For a medical emergency, call 112 or go to the nearest hospital emergency department right away."}
+  ],
+  "doctors": [
+    {
+      "id": "dr-ananya-rao",
+      "name": "Dr. Ananya Rao",
+      "specialty": "General Physician",
+      "aliases": ["general physician", "family doctor", "GP", "fever", "cold", "cough", "diabetes", "BP", "check-up", "सामान्य डॉक्टर"],
+      "qualifications": "MBBS, MD (Internal Medicine)",
+      "languages": ["English", "Hindi", "Kannada"],
+      "fee_inr": 500,
+      "slot_minutes": 15,
+      "hours": {"mon": ["09:00-13:00", "17:00-20:00"], "tue": ["09:00-13:00"], "wed": ["09:00-13:00", "17:00-20:00"], "thu": ["09:00-13:00"], "fri": ["09:00-13:00", "17:00-20:00"], "sat": ["09:00-13:00"]}
+    },
+    {
+      "id": "dr-vikram-mehta",
+      "name": "Dr. Vikram Mehta",
+      "specialty": "Cardiologist",
+      "aliases": ["heart", "cardiology", "chest pain", "दिल", "हृदय"],
+      "qualifications": "MBBS, MD, DM (Cardiology)",
+      "languages": ["English", "Hindi", "Gujarati"],
+      "fee_inr": 1200,
+      "slot_minutes": 20,
+      "hours": {"mon": ["10:00-14:00"], "wed": ["10:00-14:00"], "fri": ["10:00-14:00"]}
+    },
+    {
+      "id": "dr-priya-nair",
+      "name": "Dr. Priya Nair",
+      "specialty": "Pediatrician",
+      "aliases": ["child", "children", "kids", "baby", "paediatrics", "vaccination", "बच्चों का डॉक्टर"],
+      "qualifications": "MBBS, MD (Pediatrics)",
+      "languages": ["English", "Hindi", "Malayalam"],
+      "fee_inr": 700,
+      "slot_minutes": 15,
+      "hours": {"mon": ["10:00-13:00"], "tue": ["10:00-13:00", "16:00-19:00"], "wed": ["10:00-13:00"], "thu": ["10:00-13:00", "16:00-19:00"], "fri": ["10:00-13:00"], "sat": ["10:00-13:00"]}
+    },
+    {
+      "id": "dr-arjun-singh",
+      "name": "Dr. Arjun Singh",
+      "specialty": "Dermatologist",
+      "aliases": ["skin", "hair", "acne", "rash", "dermatology", "त्वचा", "स्किन"],
+      "qualifications": "MBBS, MD (Dermatology)",
+      "languages": ["English", "Hindi", "Punjabi"],
+      "fee_inr": 800,
+      "slot_minutes": 20,
+      "hours": {"tue": ["11:00-15:00"], "thu": ["11:00-15:00"], "sat": ["11:00-15:00"]}
+    },
+    {
+      "id": "dr-kavita-iyer",
+      "name": "Dr. Kavita Iyer",
+      "specialty": "Gynecologist",
+      "aliases": ["gynaecology", "women's health", "pregnancy", "obstetrics", "महिला रोग"],
+      "qualifications": "MBBS, MS (Obstetrics and Gynecology)",
+      "languages": ["English", "Hindi", "Tamil"],
+      "fee_inr": 900,
+      "slot_minutes": 20,
+      "hours": {"mon": ["14:00-18:00"], "tue": ["14:00-18:00"], "thu": ["14:00-18:00"], "fri": ["14:00-18:00"]}
+    },
+    {
+      "id": "dr-rohan-kapoor",
+      "name": "Dr. Rohan Kapoor",
+      "specialty": "Orthopedic",
+      "aliases": ["bones", "joint pain", "back pain", "knee", "fracture", "orthopaedics", "हड्डी"],
+      "qualifications": "MBBS, MS (Orthopedics)",
+      "languages": ["English", "Hindi"],
+      "fee_inr": 1000,
+      "slot_minutes": 20,
+      "hours": {"mon": ["09:30-13:30"], "wed": ["09:30-13:30"], "sat": ["09:30-13:30"]}
+    },
+    {
+      "id": "dr-sana-qureshi",
+      "name": "Dr. Sana Qureshi",
+      "specialty": "ENT Specialist",
+      "aliases": ["ear", "nose", "throat", "ENT", "sinus", "कान", "नाक", "गला"],
+      "qualifications": "MBBS, MS (ENT)",
+      "languages": ["English", "Hindi", "Urdu"],
+      "fee_inr": 600,
+      "slot_minutes": 15,
+      "hours": {"tue": ["15:00-19:00"], "wed": ["15:00-19:00"], "fri": ["15:00-19:00"]}
+    }
+  ],
+  "doctor_leave": [
+    {"doctor_id": "dr-arjun-singh", "date": "2026-12-12"}
+  ]
+}
