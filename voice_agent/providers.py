@@ -72,7 +72,7 @@ def build_stt(s: Settings) -> lk_stt.STT:
         interim_results=True,
         smart_format=True,
         punctuate=True,
-        filler_words=True,
+        filler_words=s.stt_language.startswith("en"),  # "uh/um" detection is English-only
         endpointing_ms=25,
         # keyterm prompting is only used for English-only models, where it is supported everywhere
         **({"keyterm": CLINIC_KEYTERMS} if s.stt_model.startswith("nova-3") and s.stt_language.startswith("en") else {}),
