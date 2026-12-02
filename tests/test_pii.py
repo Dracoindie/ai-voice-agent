@@ -40,3 +40,12 @@ def test_log_filter_redacts_args():
     record = logging.LogRecord("x", logging.INFO, __file__, 1, "patient phone %s", ("9876543210",), None)
     RedactingFilter().filter(record)
     assert record.getMessage() == "patient phone [PHONE]"
+
+
+def test_installed_redaction_covers_all_loggers(caplog):
+    from shared.pii import install_log_redaction
+
+    install_log_redaction()
+    with caplog.at_level(logging.INFO):
+        logging.getLogger("some.library").info("caller said %s", "my number is 9876543210")
+    assert "9876543210" not in caplog.text and "[PHONE]" in caplog.text

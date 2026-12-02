@@ -71,11 +71,10 @@ def seed_demo_appointments(service: ClinicService) -> None:
 
 def create_app(service: ClinicService | None = None) -> FastAPI:
     settings = get_settings()
-    install_log_redaction()
+    install_log_redaction(configure_basic=True)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        install_log_redaction()  # uvicorn configures its loggers after import
         settings.warn_insecure_defaults()
         if app.state.service is None:
             app.state.service = build_service()

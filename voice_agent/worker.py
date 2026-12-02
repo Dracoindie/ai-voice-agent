@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from livekit import rtc
 from livekit.agents import (
@@ -98,14 +100,19 @@ async def entrypoint(ctx: JobContext) -> None:
     if missing:
         log.error("missing keys in .env: %s", ", ".join(missing))
 
-    await ctx.connect()
-    participant = await ctx.wait_for_participant()
-    is_phone = participant.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
-    channel = "phone" if is_phone else "web"
-    preferred = _preferred_language(ctx, participant)
+    console = ctx.is_fake_job()  # `python -m voice_agent console`: local mic, no room participant
+    if console:
+        channel, preferred, caller_phone, is_phone = "console", "auto", None, False
+        call_id = f"console-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    else:
+        await ctx.connect()
+        participant = await ctx.wait_for_participant()
+        is_phone = participant.kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP
+        channel = "phone" if is_phone else "web"
+        preferred = _preferred_language(ctx, participant)
+        caller_phone = (participant.attributes or {}).get("sip.phoneNumber") if is_phone else None
+        call_id = ctx.room.name
     start_language = "hi" if preferred == "hi" else "en"
-    caller_phone = (participant.attributes or {}).get("sip.phoneNumber") if is_phone else None
-    call_id = ctx.room.name
 
     redactor = Redactor()
     if caller_phone:
@@ -136,9 +143,6 @@ async def entrypoint(ctx: JobContext) -> None:
         recorder=recorder,
         set_tts_language=stack.set_language,
     )
-
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
 
     instructions = build_instructions(
         clinic_cfg,
@@ -236,7 +240,7 @@ async def entrypoint(ctx: JobContext) -> None:
         ),
     )
 
-    if s.thinking_sound:
+    if s.thinking_sound and not console:
         # Soft keyboard typing while a tool call (availability lookup, booking) runs,
         # like a receptionist checking the system.
         background = BackgroundAudioPlayer(

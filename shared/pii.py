@@ -121,18 +121,20 @@ class RedactingFilter(logging.Filter):
 _installed = False
 
 
-def install_log_redaction() -> None:
-    """Attach the redacting filter to every handler of the root logger (idempotent)."""
+def install_log_redaction(configure_basic: bool = False) -> None:
+    """Redact every log record at creation time, whatever handler later prints it
+    (uvicorn, LiveKit's JSON logs, plain logging). Idempotent."""
     global _installed
-    root = logging.getLogger()
-    filt = RedactingFilter()
-    if not root.handlers:
+    if configure_basic and not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    loggers = [root] + [
-        lg for lg in logging.root.manager.loggerDict.values() if isinstance(lg, logging.Logger)
-    ]
-    for lg in loggers:
-        for h in lg.handlers:
-            if not any(isinstance(f, RedactingFilter) for f in h.filters):
-                h.addFilter(filt)
+    if _installed:
+        return
+    old_factory = logging.getLogRecordFactory()
+
+    def factory(*args, **kwargs) -> logging.LogRecord:
+        record = old_factory(*args, **kwargs)
+        RedactingFilter().filter(record)
+        return record
+
+    logging.setLogRecordFactory(factory)
     _installed = True

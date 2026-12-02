@@ -1,0 +1,7 @@
+{
+  "trunk": {
+    "name": "Clinic inbound (Twilio)",
+    "numbers": ["+15550001234"],
+    "krispEnabled": true
+  }
+}
