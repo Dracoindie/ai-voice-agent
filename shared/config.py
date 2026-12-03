@@ -103,6 +103,8 @@ class Settings:
     cors_origins: list[str] = field(
         default_factory=lambda: _list("FRONTEND_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
     )
+    # e.g. https://[a-z0-9-]+\.vercel\.app for a web app on Vercel (production and preview URLs)
+    cors_origin_regex: str = field(default_factory=lambda: _env("FRONTEND_ORIGIN_REGEX"))
     session_rate_limit_per_min: int = field(
         default_factory=lambda: int(_env("SESSION_RATE_LIMIT_PER_MIN", "10"))
     )

@@ -172,6 +172,10 @@ Everything is in `.env` (see [.env.example](.env.example) for all options):
 - **Security**: set `DASHBOARD_TOKEN` before the API is reachable from another machine (see [docs/security.md](docs/security.md)).
 - **Behaviour**: `MAX_CALL_MINUTES`, `ENABLE_THINKING_SOUND`, `ENABLE_NOISE_CANCELLATION`.
 
+## Public deployment (from GitHub)
+
+Every push to `main` deploys the web app to **Vercel** and the clinic API plus voice agent to a free **Hugging Face Space** (Docker). The voice agent is a long-running worker, which Vercel can't host. One-time setup, about 15 minutes: [docs/deploy.md](docs/deploy.md).
+
 ## Phone calls (optional)
 
 The same agent answers real phone calls through LiveKit SIP and a Twilio number. Asha recognises the caller's number, so returning patients don't need to say it. Setup takes about 15 minutes: [docs/telephony.md](docs/telephony.md).

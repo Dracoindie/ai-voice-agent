@@ -42,3 +42,15 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+
+  docker:
+    # the image the Deploy workflow ships: build it and check the API answers
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t asha .
+      - run: |
+          docker run -d --name asha -p 7860:7860 asha
+          for i in $(seq 1 60); do curl -fs localhost:7860/health && break; sleep 1; done
+          curl -fs localhost:7860/health
+          docker logs asha | tail -20

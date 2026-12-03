@@ -1,0 +1,61 @@
+name: Deploy
+
+# Every push to main deploys the clinic API + voice agent to a Hugging Face Space
+# (free Docker host with enough memory for the voice agent). The web app deploys to
+# Vercel through Vercel's own GitHub integration (see docs/deploy.md).
+#
+# Needs these GitHub settings (Settings > Secrets and variables > Actions):
+#   secret   HF_TOKEN       a Hugging Face access token with write access
+#   variable HF_SPACE       e.g. your-hf-name/asha-clinic (created on first deploy)
+#   variable FRONTEND_URL   your Vercel URL, e.g. https://asha-clinic.vercel.app
+#   secrets  the keys from your .env (scripts/github_secrets.py copies them)
+# Without HF_TOKEN the job is skipped, so forks and CI stay green.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: true
+
+jobs:
+  space:
+    runs-on: ubuntu-latest
+    env:
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      HF_SPACE: ${{ vars.HF_SPACE }}
+      FRONTEND_URL: ${{ vars.FRONTEND_URL }}
+      # keys, passed on to the Space as its secrets
+      LIVEKIT_URL: ${{ secrets.LIVEKIT_URL }}
+      LIVEKIT_API_KEY: ${{ secrets.LIVEKIT_API_KEY }}
+      LIVEKIT_API_SECRET: ${{ secrets.LIVEKIT_API_SECRET }}
+      DEEPGRAM_API_KEY: ${{ secrets.DEEPGRAM_API_KEY }}
+      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      CARTESIA_API_KEY: ${{ secrets.CARTESIA_API_KEY }}
+      CARTESIA_VOICE_ID: ${{ secrets.CARTESIA_VOICE_ID }}
+      CARTESIA_VOICE_ID_HI: ${{ secrets.CARTESIA_VOICE_ID_HI }}
+      ELEVEN_API_KEY: ${{ secrets.ELEVEN_API_KEY }}
+      AGENT_API_KEY: ${{ secrets.AGENT_API_KEY }}
+      DATA_ENCRYPTION_SECRET: ${{ secrets.DATA_ENCRYPTION_SECRET }}
+      DASHBOARD_TOKEN: ${{ secrets.DASHBOARD_TOKEN }}
+    steps:
+      - name: Check settings
+        id: check
+        run: |
+          if [ -z "$HF_TOKEN" ] || [ -z "$HF_SPACE" ]; then
+            echo "HF_TOKEN secret or HF_SPACE variable not set: skipping the deploy."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.skip != 'true'
+      - uses: actions/setup-python@v5
+        if: steps.check.outputs.skip != 'true'
+        with:
+          python-version: "3.12"
+      - name: Deploy to the Hugging Face Space
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          pip install -q "huggingface_hub>=0.25"
+          python scripts/deploy_space.py
