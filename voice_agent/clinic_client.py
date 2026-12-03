@@ -77,6 +77,7 @@ class ClinicClient:
                 continue
             if resp.status_code >= 500:
                 last_exc = RuntimeError(f"server error {resp.status_code}")
+                log.warning("clinic API %s %s returned %d (attempt %d)", method, path, resp.status_code, attempt + 1)
                 await asyncio.sleep(0.3 * (attempt + 1))
                 continue
             data = resp.json() if resp.content else {}

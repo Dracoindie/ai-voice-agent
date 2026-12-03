@@ -3,6 +3,7 @@ without any provider keys. Each chat() call returns the next scripted step."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from typing import Any
@@ -38,6 +39,8 @@ class _Stream(llm.LLMStream):
 
     async def _run(self) -> None:
         rid = str(uuid.uuid4())
+        if self._step.get("delay"):  # simulate a slow model, e.g. to interrupt it mid-reply
+            await asyncio.sleep(self._step["delay"])
         if "tool" in self._step:
             call = llm.FunctionToolCall(
                 name=self._step["tool"], arguments=json.dumps(self._step.get("args", {})), call_id="call_" + rid[:8]

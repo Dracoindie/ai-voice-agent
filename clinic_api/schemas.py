@@ -95,6 +95,7 @@ class FaultRequest(BaseModel):
     target: str = Field(max_length=20)
     mode: str = Field(max_length=30)
     count: int = Field(default=1, ge=1, le=20)
+    delay_s: float | None = Field(default=None, ge=0.05, le=30)
 
 
 class StaffRequest(BaseModel):

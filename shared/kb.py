@@ -28,7 +28,8 @@ _STOP = set(
     know want need like just also get got go going come into out up down over again more most other such only own same
     let us okay ok hi hello yes no sir madam ji hai है हैं क्या का की के में से को मुझे आप कब कितना कितनी और कल आज भी तो hain ka ki ke ko se me mein kya kyaa kab kahan kaise kitna kitne
     kitni aap aapka aapke aapki mujhe mera meri mere hum hamara batao bataiye bataye chahiye tha thi the bhi aur ya to
-    ho hota hoti""".split()
+    ho hota hoti haan han haa achha acha accha theek thik arre arey yaar bhai umm um uh uhh hmm hmmm ah oh
+    actually basically sorry thanks thank""".split()
 )
 
 # Hinglish / Hindi / common variants -> canonical English terms
@@ -77,9 +78,13 @@ def _stem(w: str) -> str:
     return w
 
 
+_NOISE = re.compile(r"\[[^\]]{0,40}\]|\([^)]{0,40}(noise|inaudible|unclear|crosstalk)[^)]{0,40}\)", re.IGNORECASE)
+
+
 def tokenize(text: str) -> list[str]:
     out = []
-    for w in _WORD.findall(text.lower()):
+    # drop transcript noise markers like "[background traffic]" or "(inaudible)"
+    for w in _WORD.findall(_NOISE.sub(" ", text.lower())):
         if w in _STOP:
             continue
         w = _SYNONYMS.get(w, w)

@@ -331,6 +331,8 @@ def create_app(service: ClinicService | None = None) -> FastAPI:
     @app.post("/api/admin/faults", dependencies=agent_only)
     def set_fault(request: Request, body: FaultRequest) -> dict[str, Any]:
         try:
+            if body.delay_s is not None:
+                request.app.state.faults.delay_s = body.delay_s
             return request.app.state.faults.set(body.target, body.mode, body.count)
         except ValueError as e:
             raise HTTPException(400, str(e)) from e

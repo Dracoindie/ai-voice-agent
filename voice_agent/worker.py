@@ -56,6 +56,23 @@ def _turn_detector() -> Any:
         return None
 
 
+def turn_handling_options() -> dict[str, Any]:
+    return {
+        "turn_detection": _turn_detector(),
+        "endpointing": {"min_delay": 0.4, "max_delay": 2.5},
+        # Barge-in: the caller can talk over the agent at any time. Short noises
+        # ("hmm", a cough) that turn out not to be speech resume the agent.
+        "interruption": {
+            "enabled": True,
+            "min_duration": 0.4,
+            "resume_false_interruption": True,
+            "false_interruption_timeout": 1.0,
+        },
+        # Start thinking before the caller has fully finished their turn.
+        "preemptive_generation": {"enabled": True},
+    }
+
+
 def _noise_cancellation(enabled: bool):
     if not enabled:
         return None
@@ -210,20 +227,7 @@ async def entrypoint(ctx: JobContext) -> None:
         llm=stack.llm,
         tts=stack.tts,
         vad=ctx.proc.userdata["vad"],
-        turn_handling={
-            "turn_detection": _turn_detector(),
-            "endpointing": {"min_delay": 0.4, "max_delay": 2.5},
-            # Barge-in: the caller can talk over the agent at any time. Short noises
-            # ("hmm", a cough) that turn out not to be speech resume the agent.
-            "interruption": {
-                "enabled": True,
-                "min_duration": 0.4,
-                "resume_false_interruption": True,
-                "false_interruption_timeout": 1.0,
-            },
-            # Start thinking before the caller has fully finished their turn.
-            "preemptive_generation": {"enabled": True},
-        },
+        turn_handling=turn_handling_options(),
         max_tool_steps=4,
         user_away_timeout=20.0,
     )
