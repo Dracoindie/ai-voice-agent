@@ -80,8 +80,8 @@ def test_prompt_and_greeting(service):
     info = service.clinic_info()
     p = build_instructions(info["clinic"], service.list_doctors(), service.now(),
                            caller_phone_last4="3210", preferred_language="hi")
-    assert "Wednesday 02 December 2026" in p and "2026-12-03 (tomorrow)" in p
-    assert "dr-kavita-iyer" in p and "ending in 3210" in p and "chose Hindi" in p
+    assert "Wednesday 02 December 2026" in p and "Thu 03=2026-12-03" in p
+    assert "dr-kavita-iyer" in p and "ends in 3210" in p and "chose Hindi" in p
     assert "112" in p  # emergency guidance
     assert "verify_caller" in p and "caller_confirmed" in p and "transfer_to_human" in p
     assert greeting(info["clinic"], "hi").startswith("नमस्ते")
@@ -101,8 +101,11 @@ def test_provider_stack_builds_with_fallbacks():
     from voice_agent.providers import build_stack
 
     s = _settings(deepgram_api_key="dg", groq_api_key="gq", cartesia_api_key="ca", elevenlabs_api_key="el")
+    from voice_agent.ratelimit import ModelPool
+
     stack = build_stack(s, "en")
-    assert isinstance(stack.llm, llm.FallbackAdapter)
+    assert isinstance(stack.llm, ModelPool)
+    assert [i.model for i in stack.llm.instances] == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
     assert isinstance(stack.tts, tts.FallbackAdapter)
     assert [e.provider for e in stack.tts_engines] == ["cartesia", "elevenlabs", "deepgram"]
     stack.set_language("hi")  # must not raise
@@ -112,20 +115,21 @@ def test_provider_stack_builds_with_fallbacks():
 
     routed = build_stack(s, "en", choose=lambda ctx: "fast")
     assert isinstance(routed.llm, RouterLLM) and routed.models["llm_fast"] == "groq/openai/gpt-oss-20b"
+    # each route prefers its own model and falls over to the other (Groq limits are per model)
+    assert [i.model for i in routed.llm.fast.instances] == ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+    assert [i.model for i in routed.llm.strong.instances] == ["openai/gpt-oss-120b", "openai/gpt-oss-20b"]
     assert isinstance(build_stack(_settings(deepgram_api_key="dg", groq_api_key="gq", cartesia_api_key="ca",
-                                            llm_routing="off"), "en", choose=lambda ctx: "fast").llm, llm.FallbackAdapter)
+                                            llm_routing="off"), "en", choose=lambda ctx: "fast").llm, ModelPool)
 
 
 def test_single_tts_and_single_llm():
-    from livekit.plugins import groq
-
     from voice_agent.providers import build_llm, build_tts
 
     s = _settings(deepgram_api_key="", cartesia_api_key="ca", elevenlabs_api_key="", groq_api_key="gq",
-                  groq_fallback_model="")
+                  groq_fallback_model="", groq_fast_model="")
     engine, engines = build_tts(s, "hi")
     assert engine is engines[0].engine and engines[0].engine._opts.language == "hi"
-    assert isinstance(build_llm(s), groq.LLM)
+    assert [i.model for i in build_llm(s).instances] == ["openai/gpt-oss-120b"]
 
 
 def test_elevenlabs_preferred_when_selected():

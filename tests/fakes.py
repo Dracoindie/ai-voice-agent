@@ -13,14 +13,15 @@ from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS
 
 
 class ScriptedLLM(llm.LLM):
-    def __init__(self, steps: list[dict[str, Any]]) -> None:
+    def __init__(self, steps: list[dict[str, Any]], model: str = "scripted") -> None:
         super().__init__()
+        self._model = model
         self.steps = list(steps)
         self.seen_contexts: list[llm.ChatContext] = []
 
     @property
     def model(self) -> str:
-        return "scripted"
+        return self._model
 
     @property
     def provider(self) -> str:
@@ -41,6 +42,11 @@ class _Stream(llm.LLMStream):
         rid = str(uuid.uuid4())
         if self._step.get("delay"):  # simulate a slow model, e.g. to interrupt it mid-reply
             await asyncio.sleep(self._step["delay"])
+        if self._step.get("rate_limited"):  # Groq's 429, with its "try again in" hint
+            from livekit.agents._exceptions import APIStatusError
+
+            raise APIStatusError(f"Rate limit reached. Please try again in {self._step['rate_limited']}s.",
+                                 status_code=429)
         if "tool" in self._step:
             call = llm.FunctionToolCall(
                 name=self._step["tool"], arguments=json.dumps(self._step.get("args", {})), call_id="call_" + rid[:8]

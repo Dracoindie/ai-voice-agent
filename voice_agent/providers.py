@@ -80,30 +80,84 @@ def build_stt(s: Settings) -> lk_stt.STT:
     )
 
 
+_LEDGER = None
+
+
+def shared_ledger(s: Settings):
+    """One token ledger per worker process: Groq's limits are per account and model."""
+    global _LEDGER
+    from .ratelimit import TokenLedger
+
+    if _LEDGER is None:
+        _LEDGER = TokenLedger(tpm_limit=s.groq_tpm_limit)
+    return _LEDGER
+
+
+def model_chain(first: str, s: Settings) -> list[str]:
+    """first, then every other configured model, without duplicates."""
+    out: list[str] = []
+    for m in [first, s.groq_model, s.groq_fallback_model, s.groq_fast_model, *s.groq_extra_models]:
+        if m and m not in out:
+            out.append(m)
+    return out
+
+
 def build_llm(s: Settings, choose: Callable[[Any], str] | None = None) -> lk_llm.LLM:
-    """The strong model (with failover), wrapped in a fast/strong router when
-    LLM_ROUTING=auto and a route chooser is given."""
+    """A pool of Groq models for the strong route (GPT-OSS 120B first) and, when
+    LLM_ROUTING=auto and a route chooser is given, a second pool for the fast route
+    (GPT-OSS 20B first), behind the fast/strong router. Each pool moves to the next
+    model when one is near its per-minute token limit or rate limited."""
     from livekit.plugins import groq
+
+    from .ratelimit import ModelPool
+    from .receptionist import estimate_request_tokens
 
     def make(model: str) -> lk_llm.LLM:
         if model.startswith("openai/gpt-oss"):
-            # Reasoning models: low reasoning effort keeps latency down, and the
-            # completion budget must cover the (short) reasoning plus the reply.
+            # Reasoning models: low reasoning effort keeps latency down; the completion
+            # budget covers the short reasoning plus a one or two sentence reply.
             return groq.LLM(model=model, api_key=s.groq_api_key, temperature=0.3,
-                            reasoning_effort="low", max_completion_tokens=1024)
+                            reasoning_effort="low", max_completion_tokens=512)
         return groq.LLM(model=model, api_key=s.groq_api_key, temperature=0.3,
                         parallel_tool_calls=False, max_completion_tokens=300)
 
-    primary = make(s.groq_model)
-    strong: lk_llm.LLM = primary
-    if s.groq_fallback_model and s.groq_fallback_model != s.groq_model:
-        backup = make(s.groq_fallback_model)
-        strong = lk_llm.FallbackAdapter([primary, backup], attempt_timeout=6.0, retry_interval=0.2)
+    ledger = shared_ledger(s)
+
+    def pool(first: str) -> ModelPool:
+        return ModelPool([make(m) for m in model_chain(first, s)], ledger,
+                         estimate=estimate_request_tokens, max_wait_s=s.llm_max_wait_s)
+
+    strong = pool(s.groq_model)
     if choose is not None and s.llm_routing == "auto" and s.groq_fast_model and s.groq_fast_model != s.groq_model:
         from .routing import RouterLLM
 
-        return RouterLLM(make(s.groq_fast_model), strong, choose)
+        return RouterLLM(pool(s.groq_fast_model), strong, choose)
     return strong
+
+
+FILLERS = {"en": "One moment, please.", "hi": "एक पल दीजिए।"}
+
+
+def attach_rate_limit_filler(llm: lk_llm.LLM, state: Any) -> None:
+    """When every model is rate limited, the reply starts with a short filler in the
+    caller's language (spoken at once) while the pool waits, and the call records it."""
+
+    def on_wait(seconds: float) -> None:
+        if getattr(state, "recorder", None) is not None:
+            state.recorder.rate_limit_waits += 1
+
+    for p in pools(llm):
+        p.filler = lambda: FILLERS.get(getattr(state, "language", "en"), FILLERS["en"])
+        p.on_wait = on_wait
+
+
+def pools(llm: lk_llm.LLM) -> list[Any]:
+    """The ModelPools inside an LLM built by build_llm (to attach the filler callback)."""
+    from .ratelimit import ModelPool
+
+    if isinstance(llm, ModelPool):
+        return [llm]
+    return [x for x in (getattr(llm, "fast", None), getattr(llm, "strong", None)) if isinstance(x, ModelPool)]
 
 
 def _cartesia(s: Settings, language: str) -> VoiceTTS:
@@ -169,6 +223,7 @@ def build_stack(s: Settings, language: str = "en", choose: Callable[[Any], str] 
             "stt": f"deepgram/{s.stt_model}:{s.stt_language}",
             "llm": f"groq/{s.groq_model}",
             "llm_fallback": f"groq/{s.groq_fallback_model}",
+            "llm_chain": " > ".join(model_chain(s.groq_model, s)),
             **({"llm_fast": f"groq/{s.groq_fast_model}"} if type(llm).__name__ == "RouterLLM" else {}),
             "tts": " > ".join(f"{e.provider}" for e in engines),
         },

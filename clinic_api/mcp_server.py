@@ -111,11 +111,7 @@ def build_mcp(get_service, on_gap=None, get_idem=None) -> MCPServer:
 
     @mcp.tool()
     def search_knowledge_base(query: str) -> dict[str, Any]:
-        """Search the clinic's approved knowledge base (hours, fees, policies, services, doctors).
-
-        Returns matching passages. If found is false, the knowledge base does not cover the
-        question: say you don't have that information and offer to connect the caller to staff.
-        """
+        """Search the approved clinic knowledge base. found false: not covered, don't guess."""
         res = get_kb().answer(query)
         if not res["found"] and on_gap is not None:
             try:
@@ -124,19 +120,20 @@ def build_mcp(get_service, on_gap=None, get_idem=None) -> MCPServer:
                 pass
         return {
             "found": res["found"],
-            "passages": [{"title": r["title"], "text": r["text"], "source": r["source"]} for r in res["results"]],
+            # two short passages keep the result small (it is resent to the LLM on later turns)
+            "passages": [{"title": r["title"], "text": r["text"][:400], "source": r["source"]} for r in res["results"][:2]],
             "best_score": res["best_score"],
         }
 
     @mcp.tool()
     def get_doctor(name_or_specialty: str) -> dict[str, Any]:
-        """Doctor profile(s) by name, specialty or symptom: specialty, fee, languages and weekly hours."""
+        """Doctor profile by name, specialty or symptom: fee, languages, hours."""
         service: ClinicService = get_service()
         doctors = service.match_doctors(name_or_specialty)
         return {
             "doctors": [
                 {k: d[k] for k in ("id", "name", "specialty", "qualifications", "languages", "fee_inr", "schedule")}
-                for d in doctors[:5]
+                for d in doctors[:2]
             ]
         }
 

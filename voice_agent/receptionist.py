@@ -36,9 +36,10 @@ MAX_VERIFY_ATTEMPTS = 3
 # History trimming: the system prompt is always sent; of the conversation, once it is
 # longer than HISTORY_MAX_ITEMS, the oldest items are dropped in blocks of HISTORY_STEP
 # so the start of the prompt stays the same for several turns (keeps Groq's prompt cache warm).
-HISTORY_MAX_ITEMS = 24
-HISTORY_KEEP = 16
-HISTORY_STEP = 8
+# Kept small for Groq's free tier (8,000 tokens per minute per model).
+HISTORY_MAX_ITEMS = 12
+OLD_OUTPUT_CHARS = 160  # tool results older than the last few items are shortened to this
+KB_PASSAGE_CHARS = 360
 STATE_MARKER = "[Call state]"
 
 NOT_CONFIRMED = (
@@ -62,6 +63,7 @@ class CallState:
     verified: dict[str, Any] | None = None
     verify_failures: int = 0
     in_flow: bool = False  # in a booking / verification flow (routes turns to the strong model)
+    offered: bool = False  # check_availability returned slots (book_appointment is offered to the LLM)
     write_seq: int = 0
     # phone calls: async callable(number) doing a SIP transfer, and where to transfer
     transfer_fn: Callable[[str], Awaitable[None]] | None = None
@@ -81,6 +83,84 @@ def detect_language(text: str) -> str | None:
     if deva == 0 and latin == 0:
         return None
     return "hi" if deva >= latin else "en"
+
+
+ALL_TOOL_NAMES = {
+    "check_availability", "book_appointment", "verify_caller", "reschedule_appointment", "cancel_appointment",
+    "transfer_to_human", "search_knowledge_base", "get_doctor", "end_call",
+}
+
+
+def tool_names_for_turn(state: "CallState", fast: bool) -> set[str]:
+    """fast (a knowledge question): knowledge tools only. Otherwise: availability and
+    handoff always; verify until verified; reschedule and cancel once verified;
+    book once slots were offered; knowledge and end_call outside a booking flow."""
+    if fast:
+        return {"search_knowledge_base", "get_doctor", "transfer_to_human", "end_call"}
+    names = {"check_availability", "transfer_to_human"}
+    if state.verified:
+        names |= {"reschedule_appointment", "cancel_appointment"}
+    elif not (state.offered and state.in_flow):  # not while a new booking is being made
+        names.add("verify_caller")
+    if state.offered:
+        names.add("book_appointment")
+    if not state.in_flow:
+        names |= {"search_knowledge_base", "get_doctor", "end_call"}
+    return names
+
+
+def _tool_name(tool: Any) -> str:
+    info = getattr(tool, "info", None)
+    return getattr(info, "name", "") or getattr(tool, "name", "") or ""
+
+
+def _clip(text: str, n: int) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= n else text[: n - 1].rsplit(" ", 1)[0] + "…"
+
+
+def _shorten_old_outputs(chat_ctx: lk_llm.ChatContext, keep_last: int = 4) -> tuple[lk_llm.ChatContext, int]:
+    """Tool results the model has already used are cut to a short summary."""
+    items = chat_ctx.items
+    cut = [i for i, it in enumerate(items[:-keep_last] if keep_last else items)
+           if getattr(it, "type", "") == "function_call_output" and len(str(it.output or "")) > OLD_OUTPUT_CHARS]
+    if not cut:
+        return chat_ctx, 0
+    ctx = chat_ctx.copy()
+    saved = 0
+    for i in cut:
+        it = ctx.items[i]
+        out = str(it.output or "")
+        ctx.items[i] = it.model_copy(update={"output": out[:OLD_OUTPUT_CHARS] + "…"})
+        saved += (len(out) - OLD_OUTPUT_CHARS) // 4
+    return ctx, saved
+
+
+def estimate_tokens(text: str) -> int:
+    """Rough token count for GPT-OSS (about 4 characters per token), used for the
+    per-request budget and the rate-limit pacing. Errs a little high."""
+    return (len(text) + 3) // 4
+
+
+def estimate_request_tokens(chat_ctx: lk_llm.ChatContext, tools: list) -> int:
+    import json
+
+    total = 0
+    for it in chat_ctx.items:
+        total += _approx_tokens(it)
+    for t in tools:
+        key = id(t)
+        if key not in _SCHEMA_TOKENS:
+            try:
+                schema = lk_llm.ToolContext([t]).parse_function_tools("openai", strict=True)
+                _SCHEMA_TOKENS[key] = estimate_tokens(json.dumps(schema))
+            except Exception:
+                _SCHEMA_TOKENS[key] = 100
+        total += _SCHEMA_TOKENS[key]
+    return total
+
+
+_SCHEMA_TOKENS: dict[int, int] = {}
 
 
 def _approx_tokens(item: Any) -> int:
@@ -144,11 +224,8 @@ class Receptionist(Agent):
                 self._search_knowledge_base,
                 name="search_knowledge_base",
                 description=(
-                    "Search the clinic's approved knowledge base (hours, fees, payment, policies, services, "
-                    "doctors). Use it for any clinic question not already answered by knowledge base passages "
-                    "in the conversation. If found is false, the clinic hasn't approved an answer: say you don't "
-                    "have that information and offer a callback from the front desk.\n\n"
-                    "Args:\n    question: The caller's question, in English or Hindi."
+                    "Search the approved clinic knowledge base (fees, timings, policies, services).\n\n"
+                    "Args:\n    question: The caller's question."
                 ),
             ))
         super().__init__(instructions=instructions, tools=extra)
@@ -218,8 +295,8 @@ class Receptionist(Agent):
         if state.recorder and last.id not in self._kb_counted:
             self._kb_counted.add(last.id)
             state.recorder.kb_prefetch_hits += 1
-        passages = "\n".join(f"- {r['title']}: {r['text']}" for r in res["results"][:2])
-        return f"{KB_MARKER} Passages that may answer the caller's last message. Use only these facts for clinic information:\n{passages}"
+        top = res["results"][0]
+        return f"{KB_MARKER} {top['title']}: {_clip(top['text'], KB_PASSAGE_CHARS)}"
 
     async def llm_node(self, chat_ctx: lk_llm.ChatContext, tools: list, model_settings: ModelSettings):
         """Retrieve approved passages for the caller's message before every LLM call
@@ -230,8 +307,20 @@ class Receptionist(Agent):
         if kb:
             chat_ctx = chat_ctx.copy()
             chat_ctx.add_message(role="system", content=kb)
+        state: CallState = self.session.userdata
+        tools = self._tools_for_turn(tools, state, route_from_ctx(chat_ctx, state) == "fast")
+        if state.recorder:
+            state.recorder.record_llm_request(estimate_request_tokens(chat_ctx, tools))
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
             yield chunk
+
+    @staticmethod
+    def _tools_for_turn(tools: list, state: CallState, fast: bool) -> list:
+        """Send the LLM only the tools that can matter this turn. Tool schemas are
+        resent on every call, so this is the biggest token saving after the prompt.
+        Every tool stays executable; this only changes what the model is shown."""
+        names = tool_names_for_turn(state, fast)
+        return [t for t in tools if _tool_name(t) not in ALL_TOOL_NAMES or _tool_name(t) in names]
 
     def _trim_history(self, chat_ctx: lk_llm.ChatContext) -> lk_llm.ChatContext:
         """Send the system prompt plus the recent conversation only. What matters from
@@ -239,16 +328,22 @@ class Receptionist(Agent):
         back as a short note, and every guardrail is enforced in the tools anyway."""
         if self.history_max_items <= 0:
             return chat_ctx
+        state: CallState = self.session.userdata
+        chat_ctx, saved = _shorten_old_outputs(chat_ctx)
+        if state.recorder:
+            state.recorder.history_trimmed_tokens += saved
         items = chat_ctx.items
         lead = 1 if items and getattr(items[0], "type", "") == "message" and items[0].role in ("system", "developer") else 0
         n = len(items) - lead
         if n <= self.history_max_items:
             return chat_ctx
-        keep = HISTORY_KEEP + (n - HISTORY_KEEP) % HISTORY_STEP
+        # drop in blocks so the start of the prompt stays the same for a few turns (prompt cache)
+        base = max(2, self.history_max_items * 2 // 3)
+        step = max(1, self.history_max_items - base)
+        keep = base + (n - base) % step
         trimmed = chat_ctx.copy().truncate(max_items=keep)
         kept = {it.id for it in trimmed.items}
         dropped = [it for it in items[lead:] if it.id not in kept]
-        state: CallState = self.session.userdata
         if state.recorder:
             state.recorder.history_trimmed_tokens += sum(_approx_tokens(it) for it in dropped)
         note = _state_note(state)
@@ -275,7 +370,8 @@ class Receptionist(Agent):
                 "instruction": "This is not in the approved knowledge base. Do not guess. Say you don't have that "
                 "information and offer a callback from the front desk.",
             }
-        return {"found": True, "passages": [{"title": r["title"], "text": r["text"]} for r in res["results"][:3]]}
+        return {"found": True, "passages": [{"title": r["title"], "text": _clip(r["text"], KB_PASSAGE_CHARS)}
+                                            for r in res["results"][:2]]}
 
     # ------------------------------------------------------------ helpers
     def _phone(self, state: CallState, phone: str | None) -> str:
@@ -355,16 +451,17 @@ class Receptionist(Agent):
         date: str | None = None,
         time_of_day: str | None = None,
     ) -> dict[str, Any]:
-        """Find free appointment slots. Always call this before offering any time to the caller.
+        """Free slots. Call before offering any time.
 
         Args:
-            doctor_or_specialty: Doctor id from the doctor list (e.g. dr-ananya-rao), a doctor's name, or a specialty such as dermatologist. Leave empty to search all doctors.
-            date: Day to search from, as YYYY-MM-DD. Leave empty for today. If that day is full, later days are returned.
-            time_of_day: One of morning, afternoon or evening. Leave empty for any time.
+            doctor_or_specialty: Doctor id, name or specialty.
+            date: YYYY-MM-DD to search from (default today).
+            time_of_day: morning, afternoon or evening.
         """
         state = context.userdata
         state.in_flow = True
         res = await self._call(state, self.clinic.availability(doctor_or_specialty, date, time_of_day))
+        state.offered = state.offered or bool(res.get("results"))
         results = [
             {
                 "doctor_id": r["doctor_id"],
@@ -373,9 +470,9 @@ class Receptionist(Agent):
                 "fee_inr": r["fee_inr"],
                 "date": r["date"],
                 "day": r["day"],
-                "times": [f"{sp} ({hm})" for sp, hm in zip(r["slots_spoken"], r["slots"])],
+                "times": [f"{sp} ({hm})" for sp, hm in zip(r["slots_spoken"][:4], r["slots"][:4])],
             }
-            for r in res.get("results", [])[:4]
+            for r in res.get("results", [])[:3]
         ]
         return {"results": results, "note": res.get("note", "")}
 
@@ -391,16 +488,16 @@ class Receptionist(Agent):
         phone: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        """Book a new appointment.
+        """Book a slot from check_availability.
 
         Args:
-            doctor_id: Doctor id, e.g. dr-ananya-rao.
-            date: Appointment date as YYYY-MM-DD (from check_availability).
-            time: Appointment time as HH:MM in 24 hour format (from check_availability).
-            patient_name: Patient's full name.
-            caller_confirmed: True only after you read back doctor, day, time and name and the caller said yes.
-            phone: Patient's 10 digit mobile number. Leave empty only if the caller agreed to use the number they are calling from.
-            reason: Short reason for the visit, if the caller mentioned one.
+            doctor_id: Doctor id.
+            date: YYYY-MM-DD.
+            time: HH:MM, 24 hour.
+            patient_name: Full name.
+            caller_confirmed: True only after read-back and a clear yes.
+            phone: 10 digit mobile; empty only if the caller agreed to use their calling number.
+            reason: Visit reason, if given.
         """
         state = context.userdata
         state.in_flow = True
@@ -416,6 +513,7 @@ class Receptionist(Agent):
         await self._read_back(state, res["ref"], phone_n, lambda r: r.get("status") == "booked")
         state.write_seq += 1
         state.in_flow = False
+        state.offered = False
         if state.recorder:
             state.recorder.record_action("booked", ref=res["ref"], doctor=res["doctor_id"], date=res["date"], time=res["time"])
         return {
@@ -432,12 +530,11 @@ class Receptionist(Agent):
     async def verify_caller(
         self, context: RunContext[CallState], patient_name: str, phone: str | None = None
     ) -> dict[str, Any]:
-        """Verify the caller before discussing, rescheduling or cancelling an existing booking.
-        Returns their upcoming appointments only if the phone number AND patient name match.
+        """Verify before discussing or changing a booking; returns the caller's appointments.
 
         Args:
-            patient_name: The patient's full name as given when booking.
-            phone: The 10 digit mobile number used for the booking. Leave empty only if the caller agreed to use the number they are calling from.
+            patient_name: Patient's full name.
+            phone: Booking's 10 digit mobile; empty only if the caller agreed to use their calling number.
         """
         state = context.userdata
         state.in_flow = True
@@ -488,14 +585,14 @@ class Receptionist(Agent):
         caller_confirmed: bool,
         new_doctor_id: str | None = None,
     ) -> dict[str, Any]:
-        """Move one of the verified caller's appointments to a new free slot.
+        """Move a verified booking to a free slot.
 
         Args:
-            reference: Booking reference from verify_caller.
-            new_date: New date as YYYY-MM-DD.
-            new_time: New time as HH:MM in 24 hour format.
-            caller_confirmed: True only after you read back the new day and time and the caller said yes.
-            new_doctor_id: Only if the caller wants a different doctor.
+            reference: From verify_caller.
+            new_date: YYYY-MM-DD.
+            new_time: HH:MM, 24 hour.
+            caller_confirmed: True only after read-back and a clear yes.
+            new_doctor_id: Only to change doctor.
         """
         state = context.userdata
         ref = self._require_verified(state, reference)
@@ -525,12 +622,12 @@ class Receptionist(Agent):
         caller_confirmed: bool,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        """Cancel one of the verified caller's appointments.
+        """Cancel a verified booking.
 
         Args:
-            reference: Booking reference from verify_caller.
-            caller_confirmed: True only after you named the appointment (doctor, day, time) and the caller clearly confirmed the cancellation.
-            reason: Reason for cancelling, if given.
+            reference: From verify_caller.
+            caller_confirmed: True only after naming it and a clear yes.
+            reason: If given.
         """
         state = context.userdata
         ref = self._require_verified(state, reference)
@@ -556,14 +653,12 @@ class Receptionist(Agent):
         summary: str,
         callback_phone: str | None = None,
     ) -> dict[str, Any]:
-        """Hand the call to the front-desk staff: when the caller asks for a person, the request is outside what
-        you can do (billing disputes, medical questions, complaints), the knowledge base has no answer and the
-        caller wants one, or verification or a booking failed repeatedly.
+        """Hand over to front-desk staff.
 
         Args:
-            reason: A few words, e.g. "billing dispute" or "asked for a human".
-            summary: One or two sentences for the staff: who is calling, what they need, and what was already done. No full phone numbers.
-            callback_phone: Number to call back on, if it isn't known yet (ask the caller for it if needed).
+            reason: A few words.
+            summary: 1-2 sentences for staff, no full phone numbers.
+            callback_phone: If not known yet.
         """
         state = context.userdata
         if state.handoff and state.handoff.get("status") in {"transferred", "staff_notified", "callback_requested"}:

@@ -40,6 +40,14 @@ def build_report(results: list[dict], mode: str) -> tuple[dict, str]:
         for k in transfer:
             transfer[k] += (r.get("transfer") or {}).get(k, 0) or 0
     transfer["success_rate"] = round(transfer["delivered"] / transfer["requested"], 3) if transfer["requested"] else None
+    req = [r.get("llm_requests") or {} for r in results]
+    req_avgs = [(x["est_tokens_avg"], x["count"]) for x in req if x.get("est_tokens_avg")]
+    llm_req = {
+        "count": sum(c for _, c in req_avgs),
+        "est_tokens_avg": round(sum(a * c for a, c in req_avgs) / sum(c for _, c in req_avgs)) if req_avgs else None,
+        "est_tokens_max": max((x.get("est_tokens_max") or 0 for x in req), default=None) or None,
+        "rate_limit_waits": sum(x.get("rate_limit_waits", 0) for x in req),
+    }
     summary = {
         "mode": mode,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -52,6 +60,7 @@ def build_report(results: list[dict], mode: str) -> tuple[dict, str]:
         "turn_latency_ms": {"p50": _pct(lat, 50), "p95": _pct(lat, 95), "samples": len(lat)},
         "llm_routing": routing,
         "transfers": transfer,
+        "llm_requests": llm_req,
         "avg_cost_usd": round(statistics.mean(costs), 5) if costs else None,
     }
     lines = [
@@ -68,6 +77,10 @@ def build_report(results: list[dict], mode: str) -> tuple[dict, str]:
         f"| Task completion | {summary['task_completion_rate']:.0%} | ≥ 85% |" if results else None,
         f"| False booking confirmations | {len(false_conf)} | 0 |",
         f"| Answers with ungrounded numbers | {len(ungrounded)} | ≤ 2% |",
+        f"| LLM request size, average / largest (estimated tokens) | {llm_req['est_tokens_avg']} / {llm_req['est_tokens_max']} | "
+        "fits Groq free tier (8,000 tokens/min per model) |" if llm_req["est_tokens_avg"] else None,
+        f"| Turns where every model was rate limited (caller heard a filler) | {llm_req['rate_limit_waits']} | |"
+        if mode == "live" else None,
         f"| Handoffs delivered with a summary | {transfer['delivered']} / {transfer['requested']} | ≥ 98% |"
         if transfer["requested"] else None,
         f"| Turn latency p50 / p95 (text only, no audio) | {summary['turn_latency_ms']['p50']:.0f} / {summary['turn_latency_ms']['p95']:.0f} ms | p95 ≤ 2000 ms |"
@@ -101,13 +114,21 @@ async def main() -> int:
     ap.add_argument("--live", action="store_true", help="use the real Groq models (needs GROQ_API_KEY)")
     ap.add_argument("--only", type=int, nargs="*", help="scenario numbers to run")
     ap.add_argument("--report", default=None, help="markdown report path (default docs/simulation-report[-live].md)")
+    ap.add_argument("--pace", type=float, default=None,
+                    help="seconds between caller turns (live default 3, or SIM_PACE_S)")
+    ap.add_argument("--gap", type=float, default=None,
+                    help="seconds between scenarios (live default 20) so Groq's per-minute budget recovers")
     args = ap.parse_args()
     mode = "live" if args.live else "scripted"
     chosen = [s for s in SCENARIOS if not args.only or s.id in args.only]
 
     results = []
-    for sc in chosen:
-        res = await run_scenario(sc, mode)
+    gap = (20.0 if mode == "live" else 0.0) if args.gap is None else args.gap
+    for n, sc in enumerate(chosen):
+        if n and gap:
+            print(f"         (waiting {gap:.0f} s for Groq's per-minute limit)")
+            await asyncio.sleep(gap)
+        res = await run_scenario(sc, mode, pace_s=args.pace)
         d = res.as_dict()
         results.append(d)
         mark = "PASS" if d["passed"] else "FAIL"

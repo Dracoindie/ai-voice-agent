@@ -68,7 +68,7 @@ async def test_booking_needs_confirmation_then_reads_back(clinic_client, service
     assert "98765 43210" not in joined and "Rahul" not in joined
     # the system prompt carries the date calendar, doctor ids and the KB-only rule
     system = fake.seen_contexts[0].items[0].text_content
-    assert "2026-12-03 (tomorrow)" in system and "dr-arjun-singh" in system
+    assert "Thu 03=2026-12-03" in system and "dr-arjun-singh" in system
     assert "approved knowledge base" in system.lower()
 
 
@@ -307,17 +307,17 @@ async def test_long_calls_trim_history_but_keep_call_state(clinic_client, servic
     session, agent, fake, state = await make_session(clinic_client, steps, service)
     async with session:
         await session.start(agent)
-        for i in range(8):
+        for i in range(4):
             await session.run(user_input=f"small talk number {i}")
         assert [i.text_content for i in fake.seen_contexts[-1].items if getattr(i, "role", "") == "user"][0] \
             == "small talk number 0"  # nothing trimmed yet
         assert state.recorder.history_trimmed_tokens == 0
         state.verified = {"phone": "9876543210", "name": "Rahul Sharma", "refs": {"ABC123"}}
         sizes = []
-        for i in range(8, 20):
+        for i in range(4, 20):
             await session.run(user_input=f"small talk number {i}")
             sizes.append(len(fake.seen_contexts[-1].items))
-    assert max(sizes) <= 1 + 1 + 24  # instructions + call-state note + at most HISTORY_MAX_ITEMS
+    assert max(sizes) <= 1 + 1 + 12  # instructions + call-state note + at most HISTORY_MAX_ITEMS
     assert "small talk number 0" not in [i.text_content for i in fake.seen_contexts[-1].items]
     assert state.recorder.history_trimmed_tokens > 0
     ctx = fake.seen_contexts[-1]

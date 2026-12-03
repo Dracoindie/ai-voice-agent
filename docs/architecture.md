@@ -14,7 +14,7 @@ flowchart LR
     A -->|text| TTS[Cartesia Sonic-3<br/>then ElevenLabs, Deepgram Aura]
     A --> R{Router}
     R -->|knowledge turns| F[Groq GPT-OSS 20B]
-    R -->|booking turns| S[Groq GPT-OSS 120B<br/>failover 20B]
+    R -->|booking turns| S[Groq GPT-OSS 120B<br/>then 20B when rate limited]
     A -->|REST + agent key| API[Clinic API<br/>FastAPI + SQLite]
     A -->|MCP| MCP[/mcp: knowledge base, doctors,<br/>free slots, guarded bookings/]
     MCP --- API
@@ -86,7 +86,7 @@ The clinic API serves an MCP server at `/mcp` (streamable HTTP, protected by the
 | Language picked from the reply's first characters | No extra tool call to switch the Hindi voice. |
 | VAD and turn detector loaded once per worker | No model loading at call start. |
 | Short replies (1 to 2 sentences) | Less TTS time and less audio to wait for. |
-| History trimming | Long calls send the system prompt plus the last 16 to 23 conversation items, so the prompt (and time to first token) stops growing. |
+| Small requests | A compact system prompt (about 550 tokens), only the tools that can matter this turn, one approved passage and a short history keep each request around 900 to 1,500 tokens, so time to first token stays low and the call doesn't stall on rate limits. |
 | Local SQLite and in-process BM25 | Tool calls and retrieval take milliseconds. |
 
 Target: p95 turn latency at or under 2 seconds. Measured per turn on the dashboard and in `docs/performance-report.md`.
@@ -100,7 +100,8 @@ The headline metric is **cost per successfully resolved call**: total cost of al
 | Routing knowledge turns to GPT-OSS 20B | The 20B model costs about half as much per token as the 120B. |
 | Knowledge prefetch | One LLM call per clinic question instead of two. |
 | Short spoken replies | Text to speech is the largest cost line, so fewer characters save the most. |
-| History trimming | Once a call passes 24 conversation items, the oldest are dropped in blocks of 8 (`HISTORY_MAX_ITEMS`). A short `[Call state]` note keeps what matters (verified, references, ticket); the guardrails live in code, so nothing unsafe depends on old turns. Trimmed tokens and their price are reported per call. |
+| History trimming | Once a call passes 12 conversation items, the oldest are dropped in blocks of 4 (`HISTORY_MAX_ITEMS`), and tool results older than the last few items are cut to a short summary. A short `[Call state]` note keeps what matters (verified, references, ticket); the guardrails live in code, so nothing unsafe depends on old turns. Trimmed tokens and their price are reported per call. |
+| Per-turn tool sets | The LLM sees only the tools that can matter: knowledge tools on a simple question, verify until the caller is verified, reschedule and cancel only after, book only once slots were offered. Every tool stays executable and guarded; this only shrinks what is resent on each call (tool schemas were a third of every request). |
 | Prompt caching | Groq bills cached prompt tokens at half price on GPT-OSS. The system prompt comes first and never changes during a call, and trimming in blocks keeps the start of the prompt stable for several turns, so it stays cached. Cached tokens and the money saved are reported per call, on the dashboard and in the performance report. |
 | Retrieval with BM25, not an embedding API | No per-query embedding cost, deterministic and testable. |
 | Deepgram `multi` only once | One STT stream handles English and Hindi; no second recogniser. |
@@ -110,6 +111,16 @@ The headline metric is **cost per successfully resolved call**: total cost of al
 
 ## Testing
 
-- `pytest`: 144 tests, no keys or network. They cover scheduling rules, concurrency, encryption, auth, PII redaction, the knowledge base and its regressions, idempotent retries with real client timeouts, fault injection, handoffs, the MCP server (including its booking guardrails) and client, transfer tracking, history trimming, the improvement loop end to end, routing, and full agent conversations with a scripted LLM.
+- `pytest`: 151 tests, no keys or network. They cover scheduling rules, concurrency, encryption, auth, PII redaction, the knowledge base and its regressions, idempotent retries with real client timeouts, fault injection, handoffs, the MCP server (including its booking guardrails) and client, transfer tracking, history trimming, the improvement loop end to end, routing, and full agent conversations with a scripted LLM.
 - `python -m simulator`: the 10 challenge scenarios with database and transcript checks; `--live` runs them with the real Groq models.
 - `python scripts/demo_failure.py`: timeout after commit, outage and recovery, with no false confirmation and no duplicate booking.
+
+## Living within Groq's free tier
+
+Groq's free tier allows 8,000 tokens per minute and 200,000 per day for each model, per account. Before this was tuned, each request was about 3,600 tokens, so a booking (6 to 8 LLM calls) hit 429 errors within a minute. Now:
+
+1. **Smaller requests.** About 1,300 tokens on average, measured on every request (`llm_requests` in each call summary, the simulator report, and a budget test in `tests/test_ratelimit.py`).
+2. **A model pool with a token ledger** ([voice_agent/ratelimit.py](../voice_agent/ratelimit.py)). Each route has an ordered list of models (bookings: 120B then 20B; simple questions: 20B then 120B, plus any `GROQ_EXTRA_MODELS`). The pool records the tokens each model used in the last 60 seconds (cached prompt tokens don't count towards Groq's limits) and sends each request to the first model with room, so most 429s never happen.
+3. **Honouring "try again in".** On a 429 the pool reads the wait Groq asked for, rests that model for exactly that long and moves on to the next model at once. It never sends background "recovery" probes, which would spend the same scarce tokens.
+4. **A filler instead of a stall.** If every model is resting, the reply starts with "One moment, please" (or the Hindi equivalent), which is spoken at once, and the pool waits up to `LLM_MAX_WAIT_S` for the first model to come back. Each wait is counted per call (`rate_limit_waits`).
+5. **Paced live simulator runs.** `python -m simulator --live` pauses between turns and scenarios and lets the pool wait up to 65 seconds, so a full run completes on the free tier.

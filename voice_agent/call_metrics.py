@@ -60,6 +60,8 @@ class CallRecorder:
                          "live_attempts": 0, "live_ok": 0, "live_fallbacks": 0}
         # conversation history left out of LLM calls to save input tokens (estimate, ~4 chars/token)
         self.history_trimmed_tokens = 0
+        self.llm_request_tokens: list[int] = []  # estimated prompt size of each LLM request
+        self.rate_limit_waits = 0  # times every model was rate limited and the caller heard a filler
 
     # ------------------------------------------------------------- events
     def attach(self, session: Any) -> None:
@@ -125,6 +127,9 @@ class CallRecorder:
 
     def record_action(self, action: str, **details: Any) -> None:
         self.actions.append({"action": action, "t": round(time.monotonic() - self._t0, 2), **details})
+
+    def record_llm_request(self, tokens: int) -> None:
+        self.llm_request_tokens.append(int(tokens))
 
     def record_transfer(self, event: str) -> None:
         """event: requested | delivered (ticket with summary created) | failed (no ticket) |
@@ -224,6 +229,12 @@ class CallRecorder:
             "routing": dict(self.router.counts) if self.router is not None else {},
             "kb_prefetch_hits": self.kb_prefetch_hits,
             "transfer": self.transfer_summary(),
+            "llm_requests": {
+                "count": len(self.llm_request_tokens),
+                "est_tokens_avg": round(statistics.mean(self.llm_request_tokens)) if self.llm_request_tokens else None,
+                "est_tokens_max": max(self.llm_request_tokens) if self.llm_request_tokens else None,
+                "rate_limit_waits": self.rate_limit_waits,
+            },
             "actions": self.actions,
             "turn_metrics": self.turns,
             "transcript": [{**t, "text": self.redactor(t["text"])} for t in self.transcript],

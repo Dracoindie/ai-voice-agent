@@ -21,6 +21,11 @@ from livekit.agents import (
     room_io,
 )
 from livekit.agents.beta.tools import EndCallTool
+from livekit.agents.beta.tools import end_call as _end_call
+
+# The stock description is ~150 tokens and is resent on every LLM call; Groq's free
+# tier counts every token, so use a one-line version.
+_end_call.END_CALL_DESCRIPTION = "End the call after the caller has said goodbye."
 from livekit.plugins import silero
 
 from shared.config import get_settings
@@ -29,7 +34,7 @@ from shared.pii import Redactor, install_log_redaction, mask_phone
 from .call_metrics import CallRecorder
 from .clinic_client import ClinicClient
 from .prompts import build_instructions, greeting
-from .providers import build_stack
+from .providers import attach_rate_limit_filler, build_stack
 from .receptionist import CallState, Receptionist, route_from_ctx
 from .routing import RouterLLM
 
@@ -210,6 +215,7 @@ async def entrypoint(ctx: JobContext) -> None:
         recorder.router = stack.llm
     state.recorder = recorder
     state.set_tts_language = stack.set_language
+    attach_rate_limit_filler(stack.llm, state)
     mcp_tools = await _mcp_toolset(s)
     recorder.models["tools"] = "mcp+native" if mcp_tools else "native"
 

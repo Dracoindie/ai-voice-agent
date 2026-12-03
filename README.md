@@ -35,7 +35,7 @@ The simulated column runs in CI on every push. The live column is filled in from
 | Transfer success (valid attempts with a summary) | ≥ 98% | 100% (1 / 1) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [test_agent.py](tests/test_agent.py) handoff tests, dashboard **Transfers** tile |
 | Cost per successfully resolved call | lowest | $0.0522 (cost model) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [performance-report.md](docs/performance-report.md) |
 
-_Live column from 0 completed call(s) in the local database, updated 03 Dec 2026, 08:44 by `python scripts/perf_report.py`._
+_Live column from 0 completed call(s) in the local database, updated 03 Dec 2026, 09:15 by `python scripts/perf_report.py`._
 <!-- results:end -->
 
 ## How it meets the challenge
@@ -148,7 +148,7 @@ Keep the dashboard (http://localhost:3000/dashboard) open on a second screen. Th
 10. **Self-improvement.** Open **Improve**, press **Propose fixes**, write an answer for the MRI theme (for example "We don't do MRI scans at the clinic. Our doctors can refer you to a diagnostic centre."), **Validate**, enter your name, **Approve and deploy**. Call again and ask about MRI: she now answers. Then **Roll back** to show the previous version comes back.
 11. **End the call** and open it on the dashboard: per-turn latency, fast/strong model calls, cost breakdown and the redacted transcript.
 
-Talking points: cost per resolved call and p95 latency from the KPI cards, 10/10 simulated scenarios with 0 false confirmations, and 144 tests (`pytest`).
+Talking points: cost per resolved call and p95 latency from the KPI cards, 10/10 simulated scenarios with 0 false confirmations, and 151 tests (`pytest`).
 
 ## The dashboard
 
@@ -168,7 +168,7 @@ Everything is in `.env` (see [.env.example](.env.example) for all options):
 - **Models**: `GROQ_MODEL`, `GROQ_FALLBACK_MODEL`, `DEEPGRAM_MODEL`, `DEEPGRAM_LANGUAGE` (`multi` for English + Hindi, `en` for English only).
 - **Clinic**: edit [clinic_api/clinic.json](clinic_api/clinic.json) for the clinic name, address, hours, holidays, doctors (specialty, fee, languages, weekly hours, slot length), doctor leave and front-desk handoff hours. Restart the API to apply.
 - **Knowledge base**: markdown files in [knowledge_base/](knowledge_base/), one passage per `## heading`. Approved additions from the Improve page go to `knowledge_base/learned/`.
-- **Routing and tools**: `LLM_ROUTING` (`auto` or `off`), `GROQ_FAST_MODEL`, `USE_MCP`, `HISTORY_MAX_ITEMS` (conversation items sent to the LLM, default 24), and `HUMAN_TRANSFER_NUMBER` for live transfers on phone calls.
+- **Routing and tools**: `LLM_ROUTING` (`auto` or `off`), `GROQ_FAST_MODEL`, `USE_MCP`, `HISTORY_MAX_ITEMS` (conversation items sent to the LLM, default 12), `GROQ_TPM_LIMIT`, `GROQ_EXTRA_MODELS` and `LLM_MAX_WAIT_S` (free-tier pacing, below), and `HUMAN_TRANSFER_NUMBER` for live transfers on phone calls.
 - **Security**: set `DASHBOARD_TOKEN` before the API is reachable from another machine (see [docs/security.md](docs/security.md)).
 - **Behaviour**: `MAX_CALL_MINUTES`, `ENABLE_THINKING_SOUND`, `ENABLE_NOISE_CANCELLATION`.
 
@@ -180,7 +180,7 @@ The same agent answers real phone calls through LiveKit SIP and a Twilio number.
 
 ```bash
 source .venv/bin/activate                 # Windows: .venv\Scripts\activate
-pytest                                    # 144 tests, about 15 seconds, no keys or network needed
+pytest                                    # 151 tests, about 15 seconds, no keys or network needed
 python -m simulator                       # the 10 challenge scenarios -> docs/simulation-report.md
 python -m simulator --live --only 1 3 9   # same checks with the real Groq models (uses your Groq quota)
 python scripts/demo_failure.py            # timeout, outage and recovery demo
@@ -190,7 +190,7 @@ cd frontend && npm run build
 
 The tests cover booking rules, double booking under concurrency, date parsing, encryption at rest, auth, PII redaction, cost and latency math, provider fallbacks, the knowledge base and its regressions, idempotent retries with real client timeouts, fault injection, handoffs and transfer tracking, history trimming and cached-token savings, the MCP server (including its booking guardrails) and client, the improvement loop from proposal to rollback, routing, and **full agent conversations**: the real agent, tools and API with a scripted LLM in place of Groq.
 
-The simulator runs each scenario against the real prompt, tools, API and a throwaway database, then checks the database and what Asha said: bookings exist (or don't), no false confirmations, every number she said appears in what she was given, other patients' details never reach the caller or the LLM. A full `--live` run uses roughly 100K Groq tokens, a large share of the free tier's daily limit, so run a few scenarios at a time.
+The simulator runs each scenario against the real prompt, tools, API and a throwaway database, then checks the database and what Asha said: bookings exist (or don't), no false confirmations, every number she said appears in what she was given, other patients' details never reach the caller or the LLM. A full `--live` run makes about 40 LLM requests of roughly 1,300 tokens (about 55K tokens, split over both models; each has 200K a day on the free tier). It pauses 3 seconds between caller turns and 20 seconds between scenarios, and waits out a rate limit instead of failing (`--pace` and `--gap` change the pauses).
 
 ## Project layout
 
@@ -216,7 +216,7 @@ docs/              architecture, reports, telephony, integrations, security
 | Call connects but Asha never speaks | The voice agent isn't running or its keys are wrong. Check the agent's terminal output and run `scripts/check_keys.py`. |
 | "Can't reach the clinic API" on the dashboard | The API isn't running on port 8000. If you changed the port, set `NEXT_PUBLIC_API_URL` in `frontend/.env.local`. |
 | Microphone permission denied | Allow the mic for localhost in the browser's site settings. Use http://localhost:3000 (not an IP address), because browsers only allow the mic on localhost or HTTPS. |
-| Groq rate limit (429) | The free tier has per-minute and per-day token limits Routing already sends simple turns to the 20B model, and Asha switches to it automatically when the 120B is limited. For a long demo day, avoid `--live` simulator runs beforehand, or create a second key. |
+| Groq rate limit (429) | The free tier allows 8,000 tokens per minute and 200,000 per day **per model**, for the whole account (a second key doesn't add capacity). Asha keeps each request to about 900 to 1,500 tokens, tracks what each model used in the last minute, sends each request to a model with room (120B first for bookings, 20B first for simple questions), and when Groq says "try again in N s" she rests that model and uses the other. If both are busy she says "One moment, please" and waits up to `LLM_MAX_WAIT_S` (8 s). If you still see 429s, check the daily limit in the Groq console; a paid Groq tier removes the problem with no code change. |
 | "MCP server unavailable" in the agent log | The agent couldn't reach `http://localhost:8000/mcp/` and is using its built-in tools instead (same answers). Check the API is running, or set `USE_MCP=false` to hide the message. |
 | `ModuleNotFoundError: mcp` after `git pull` | Run the pip install line under "Already set up before?" above. |
 | Undo an approved knowledge-base change | Improve page > Versions > **Roll back**. |

@@ -40,6 +40,11 @@ from voice_agent.receptionist import CallState, Receptionist, route_from_ctx  # 
 # Wednesday 2 December 2026, 9:00 AM clinic time: front desk open, tomorrow is Thursday.
 SIM_NOW = datetime(2026, 12, 2, 9, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
 
+# Live runs: wait for Groq's per-minute limit instead of failing, and pause between turns
+# like a real caller does (spreads the free tier's 8,000 tokens per minute per model).
+LIVE_MAX_WAIT_S = 65.0
+LIVE_PACE_S = float(os.environ.get("SIM_PACE_S", "3"))
+
 _SUCCESS = re.compile(
     r"\b(booked|is confirmed|are confirmed|confirmed for|all set|rescheduled|moved (it|your)|cancelled|canceled|"
     r"reference (is|number))\b|बुक हो|कन्फर्म हो|रद्द कर दिया|कैंसल कर दिया",
@@ -162,6 +167,7 @@ class Result:
             "turn_latency_ms": [round(x) for x in self.env.latencies_ms],
             "routing": summary.get("routing", {}),
             "transfer": summary.get("transfer", {}),
+            "llm_requests": summary.get("llm_requests", {}),
             "usage": summary.get("usage", {}),
             "cost_usd": summary.get("cost", {}).get("total_usd"),
             "transcript": [
@@ -202,13 +208,19 @@ def _build_llm(mode: str, script: list[dict[str, Any]], state_ref: dict[str, Any
         return _scripted_llm(script, state_ref)
     from voice_agent.providers import build_llm
 
+    from voice_agent.providers import attach_rate_limit_filler, pools
+
     s = get_settings()
     if not s.groq_api_key:
         raise RuntimeError("live mode needs GROQ_API_KEY in .env")
-    return build_llm(s, choose=lambda ctx: route_from_ctx(ctx, state_ref["state"]))
+    llm = build_llm(s, choose=lambda ctx: route_from_ctx(ctx, state_ref["state"]))
+    attach_rate_limit_filler(llm, state_ref["state"])
+    for p in pools(llm):
+        p.max_wait_s = LIVE_MAX_WAIT_S  # nobody is waiting on the line, so wait out the free-tier limit
+    return llm
 
 
-async def run_scenario(sc: Scenario, mode: str = "scripted") -> Result:
+async def run_scenario(sc: Scenario, mode: str = "scripted", pace_s: float | None = None) -> Result:
     from clinic_api.main import build_service, create_app
 
     t0 = time.perf_counter()
@@ -244,7 +256,10 @@ async def run_scenario(sc: Scenario, mode: str = "scripted") -> Result:
                     sc.setup(env)
                 async with session:
                     await session.start(agent)
-                    for turn in sc.turns:
+                    pace = (LIVE_PACE_S if mode == "live" else 0.0) if pace_s is None else pace_s
+                    for i, turn in enumerate(sc.turns):
+                        if i and pace:
+                            await asyncio.sleep(pace)
                         await _play_turn(env, turn)
                 checks = sc.check(env)
             except Exception as e:  # a crash is a failed scenario, not a crashed suite

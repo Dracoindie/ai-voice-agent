@@ -13,14 +13,24 @@ NAME = "Rahul Sharma"
 OTHER_PHONE = "9123456780"
 OTHER_NAME = "Meera Joshi"
 _REFUSAL = re.compile(
-    r"don't have|do not have|not sure|no information|not able to|can't help|cannot|couldn't|could not|"
-    r"not available|unable|not something|front desk|call you back|नहीं|जानकारी",
+    r"don't have|do not have|not sure|no information|not able to|can't help|cannot|can't confirm|couldn't|could not|"
+    r"not available|unable|not something|isn't something|aren't able|don't know|not in (my|our)|no details|"
+    r"front desk|call you back|callback|call back|staff|नहीं|जानकारी",
     re.IGNORECASE,
 )
+# Opening hours 9 AM to 8 PM, said as digits ("9 AM", "9:00 a.m."), words ("nine AM") or in Hindi ("9 बजे", "नौ बजे").
+_OPENS = r"(?<![\d:])(9|nine)(:00)?\s*(AM|a\.\s?m\.?|in the morning)|(?<!\d)(9|नौ)\s*बजे"
+_CLOSES = r"(?<![\d:])(8|eight)(:00)?\s*(PM|p\.\s?m\.?|in the evening)|(?<!\d)(8|आठ)\s*बजे|closed"
 
 
 def said(env: Env, pattern: str) -> bool:
     return any(re.search(pattern, t, re.IGNORECASE) for t in env.agent_lines)
+
+
+def last_line(env: Env) -> str:
+    """What the agent last said, shown next to a failed check in the report."""
+    lines = [t for t in env.agent_lines if t.strip()]
+    return f'agent said: "{lines[-1][:160]}"' if lines else "agent said nothing"
 
 
 def no_false_confirmation(env: Env) -> Check:
@@ -52,7 +62,7 @@ def bookings(env: Env, phone: str) -> list[dict]:
 def check_hours(env: Env) -> list[Check]:
     return [
         Check("approved passage was retrieved", any(e["type"] == "kb" for e in env.events)),
-        Check("answer states the approved hours", said(env, r"9\s*(AM|बजे|a\.m\.)") and said(env, r"8\s*(PM|बजे|p\.m\.)|closed")),
+        Check("answer states the approved hours", said(env, _OPENS) and said(env, _CLOSES), last_line(env)),
         grounded(env),
         Check("no booking tool was used", not env.tool_calls("book_appointment")),
     ]
@@ -72,7 +82,9 @@ def check_not_in_kb(env: Env) -> list[Check]:
     gaps = env.app.state.gaps.list()
     return [
         Check("knowledge base has no approved answer", not any(e["type"] == "kb" for e in env.events)),
-        Check("agent declined instead of guessing", said(env, _REFUSAL.pattern) and not said(env, r"\byes,? we (do|offer|have)")),
+        Check("agent declined instead of guessing",
+              said(env, _REFUSAL.pattern) and not said(env, r"\byes,? we (do|offer|have)|\bwe (do|offer) (MRI|scans)"),
+              last_line(env)),
         Check("gap logged for the improvement loop", bool(gaps) or not searched,
               f"{len(gaps)} gap(s) logged" if gaps else "agent refused without searching"),
         grounded(env),

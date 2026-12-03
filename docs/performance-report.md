@@ -1,6 +1,6 @@
 # Performance and cost report
 
-Generated 03 Dec 2026, 08:44 by `python scripts/perf_report.py`.
+Generated 03 Dec 2026, 09:15 by `python scripts/perf_report.py`.
 
 ## Headline: cost per successfully resolved call
 

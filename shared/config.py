@@ -77,8 +77,13 @@ class Settings:
     # Knowledge-base and read-only tools come from the clinic MCP server (/mcp);
     # the agent falls back to built-in tools if it can't connect.
     use_mcp: bool = field(default_factory=lambda: _bool("USE_MCP", True))
+    # Groq free tier: limits are per model, so calls are spread over these models.
+    groq_extra_models: list[str] = field(default_factory=lambda: _list("GROQ_EXTRA_MODELS", ""))
+    groq_tpm_limit: int = field(default_factory=lambda: int(_env("GROQ_TPM_LIMIT", "8000") or 8000))
+    # How long a turn may wait for a rate-limited model before giving up (the caller hears a filler).
+    llm_max_wait_s: float = field(default_factory=lambda: float(_env("LLM_MAX_WAIT_S", "8") or 8))
     # Conversation items sent to the LLM besides the system prompt (0 = send everything).
-    history_max_items: int = field(default_factory=lambda: int(_env("HISTORY_MAX_ITEMS", "24") or 24))
+    history_max_items: int = field(default_factory=lambda: int(_env("HISTORY_MAX_ITEMS", "12") or 12))
     # Phone calls: transfer here when staff are available (E.164, e.g. +918040001234).
     human_transfer_number: str = field(default_factory=lambda: _env("HUMAN_TRANSFER_NUMBER"))
 
