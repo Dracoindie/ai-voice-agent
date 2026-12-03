@@ -3,6 +3,8 @@ fastapi>=0.115,<1
 uvicorn[standard]>=0.30
 cryptography>=42
 python-dotenv>=1.0
+# time-zone data (Asia/Kolkata): built into Linux and macOS, needed on Windows
+tzdata>=2024.1
 httpx>=0.27
 # MCP server (clinic tools for the agent and any MCP client)
 mcp>=2.2,<3

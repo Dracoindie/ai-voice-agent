@@ -277,7 +277,7 @@ class ImprovementLoop:
         for d in sorted(self.versions_dir.glob("v*")):
             meta = d / "meta.json"
             if meta.exists():
-                out.append(json.loads(meta.read_text()))
+                out.append(json.loads(meta.read_text(encoding="utf-8")))
         return out
 
     def versions(self) -> list[dict[str, Any]]:

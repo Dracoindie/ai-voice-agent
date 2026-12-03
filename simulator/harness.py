@@ -211,7 +211,8 @@ async def run_scenario(sc: Scenario, mode: str = "scripted") -> Result:
     from clinic_api.main import build_service, create_app
 
     t0 = time.perf_counter()
-    with tempfile.TemporaryDirectory(prefix="clinic-sim-") as tmp:
+    # ignore_cleanup_errors: on Windows a file another process still holds can't be deleted
+    with tempfile.TemporaryDirectory(prefix="clinic-sim-", ignore_cleanup_errors=True) as tmp:
         service = build_service(str(Path(tmp) / "sim.db"), now_fn=lambda: SIM_NOW)
         app = create_app(service)
         app.state.faults.delay_s = 0.05
@@ -248,6 +249,7 @@ async def run_scenario(sc: Scenario, mode: str = "scripted") -> Result:
             except Exception as e:  # a crash is a failed scenario, not a crashed suite
                 error = f"{type(e).__name__}: {e}"
                 checks = []
+            service.db.close()  # release the database file so the temporary folder can be removed
             return Result(sc, checks, env, time.perf_counter() - t0, error)
 
 

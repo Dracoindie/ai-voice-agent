@@ -151,6 +151,8 @@ class Database:
         self._local = threading.local()
         self._memory_conn: sqlite3.Connection | None = None
         self.write_lock = threading.Lock()
+        self._all: list[sqlite3.Connection] = []  # every connection opened, so close() can release the file
+        self._all_lock = threading.Lock()
 
     def connect(self) -> sqlite3.Connection:
         if self.path == ":memory:":
@@ -170,7 +172,21 @@ class Database:
         conn.execute("PRAGMA busy_timeout = 5000")
         if self.path != ":memory:":
             conn.execute("PRAGMA journal_mode = WAL")
+        with self._all_lock:
+            self._all.append(conn)
         return conn
+
+    def close(self) -> None:
+        """Close every connection (all threads). Windows can't delete an open database file."""
+        with self._all_lock:
+            conns, self._all = self._all, []
+        for conn in conns:
+            try:
+                conn.close()
+            except sqlite3.Error:
+                pass
+        self._memory_conn = None
+        self._local = threading.local()
 
     def init_schema(self) -> None:
         self.connect().executescript(SCHEMA)

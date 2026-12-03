@@ -155,7 +155,7 @@ def test_improvement_loop_needs_validation_and_approval(client, loop_env):
     done = client.post(f"/api/improve/{imp['id']}/approve", json={"approver": "Dr Rao"}).json()
     assert done["status"] == "approved" and done["decided_by"] == "Dr Rao" and done["kb_version"] == 2
     assert len(list((kb / "learned").glob("*.md"))) == 1
-    assert any(r["added_by"] == f"improvement #{imp['id']}" for r in json.loads(reg.read_text()))
+    assert any(r["added_by"] == f"improvement #{imp['id']}" for r in json.loads(reg.read_text(encoding="utf-8")))
 
     from shared.kb import KnowledgeBase
 
@@ -236,7 +236,7 @@ def test_demo_mri_answer_moves_out_of_the_refusal_list(client, loop_env):
     from shared.kb import KnowledgeBase
 
     assert KnowledgeBase(kb).answer("do you do MRI scans")["found"]
-    assert "do you do MRI scans" not in oos.read_text()
+    assert "do you do MRI scans" not in oos.read_text(encoding="utf-8")
     client.post("/api/improve/rollback/1", json={"approver": "Naman"})
-    assert "do you do MRI scans" in oos.read_text()
+    assert "do you do MRI scans" in oos.read_text(encoding="utf-8")
     assert not KnowledgeBase(kb).answer("do you do MRI scans")["found"]
