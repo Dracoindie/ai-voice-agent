@@ -87,6 +87,55 @@ CREATE TABLE IF NOT EXISTS calls (
     summary TEXT NOT NULL DEFAULT '{}'      -- JSON: metrics, usage, cost, redacted transcript
 );
 CREATE INDEX IF NOT EXISTS ix_calls_started ON calls(started_at);
+
+-- A retried request (e.g. after a timeout) with the same key returns the stored
+-- result instead of booking twice or reporting a false failure.
+CREATE TABLE IF NOT EXISTS idempotency (
+    key TEXT PRIMARY KEY,
+    endpoint TEXT NOT NULL,
+    status INTEGER NOT NULL,
+    response TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS handoffs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ticket TEXT NOT NULL UNIQUE,
+    call_id TEXT,
+    reason TEXT NOT NULL,
+    summary TEXT NOT NULL,             -- redacted
+    phone_enc TEXT,                    -- encrypted, for the call back
+    phone_last4 TEXT,
+    status TEXT NOT NULL,              -- transferred | transfer_failed | callback_requested | resolved
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Questions the knowledge base could not answer (input to the improvement loop).
+CREATE TABLE IF NOT EXISTS kb_gaps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    call_id TEXT,
+    query TEXT NOT NULL,               -- redacted
+    best_score REAL NOT NULL DEFAULT 0,
+    at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS improvements (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    theme TEXT NOT NULL,
+    status TEXT NOT NULL,              -- proposed | validated | approved | rejected | rolled_back
+    proposal TEXT NOT NULL,            -- JSON: examples, draft KB entry, regression test
+    validation TEXT NOT NULL DEFAULT '{}',
+    kb_version INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    decided_by TEXT
+);
 """
 
 WEEKDAYS = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}

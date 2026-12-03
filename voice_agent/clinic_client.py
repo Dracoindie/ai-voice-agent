@@ -68,8 +68,9 @@ class ClinicClient:
             try:
                 resp = await self._client.request(method, path, headers=self._headers, **kwargs)
             except (httpx.TransportError, httpx.TimeoutException) as e:
-                # Only network failures are retried. Bookings are safe to retry because
-                # the API refuses a duplicate for the same phone, doctor and day.
+                # Network failures and timeouts are retried. Writes are safe to retry:
+                # each carries an idempotency key, so a write that committed before the
+                # timeout returns its stored result instead of running twice.
                 last_exc = e
                 log.warning("clinic API %s %s failed (attempt %d): %s", method, path, attempt + 1, type(e).__name__)
                 await asyncio.sleep(0.3 * (attempt + 1))
@@ -105,8 +106,25 @@ class ClinicClient:
     async def book(self, **payload: Any) -> dict[str, Any]:
         return await self._request("POST", "/api/appointments", json=payload)
 
-    async def find(self, phone: str) -> dict[str, Any]:
-        return await self._request("POST", "/api/appointments/lookup", json={"phone": phone})
+    async def verify(self, phone: str, patient_name: str) -> dict[str, Any]:
+        """Upcoming appointments, only if the phone number AND name match a booking."""
+        return await self._request("POST", "/api/identity/verify", json={"phone": phone, "patient_name": patient_name})
+
+    async def status(self, ref: str, phone: str) -> dict[str, Any]:
+        """Read back a booking from the database to confirm a write really happened."""
+        return await self._request("GET", f"/api/appointments/{_clean_ref(ref)}/status", params={"phone": phone})
+
+    async def staff(self) -> dict[str, Any]:
+        return await self._request("GET", "/api/staff")
+
+    async def handoff(self, **payload: Any) -> dict[str, Any]:
+        return await self._request("POST", "/api/handoffs", json=payload)
+
+    async def update_handoff(self, ticket: str, status: str) -> dict[str, Any]:
+        return await self._request("POST", f"/api/handoffs/{ticket}", json={"status": status})
+
+    async def log_gap(self, query: str, best_score: float, call_id: str | None) -> None:
+        await self._request("POST", "/api/kb/gaps", json={"query": query[:300], "best_score": best_score, "call_id": call_id})
 
     async def reschedule(self, ref: str, **payload: Any) -> dict[str, Any]:
         return await self._request("POST", f"/api/appointments/{_clean_ref(ref)}/reschedule", json=payload)

@@ -4,6 +4,7 @@ automatic fallbacks so one provider hiccup doesn't drop the call."""
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -79,15 +80,22 @@ def build_stt(s: Settings) -> lk_stt.STT:
     )
 
 
-def build_llm(s: Settings) -> lk_llm.LLM:
+def build_llm(s: Settings, choose: Callable[[Any], str] | None = None) -> lk_llm.LLM:
+    """The strong model (with failover), wrapped in a fast/strong router when
+    LLM_ROUTING=auto and a route chooser is given."""
     from livekit.plugins import groq
 
     common = dict(api_key=s.groq_api_key, temperature=0.3, parallel_tool_calls=False, max_completion_tokens=300)
     primary = groq.LLM(model=s.groq_model, **common)
+    strong: lk_llm.LLM = primary
     if s.groq_fallback_model and s.groq_fallback_model != s.groq_model:
         backup = groq.LLM(model=s.groq_fallback_model, **common)
-        return lk_llm.FallbackAdapter([primary, backup], attempt_timeout=6.0, retry_interval=0.2)
-    return primary
+        strong = lk_llm.FallbackAdapter([primary, backup], attempt_timeout=6.0, retry_interval=0.2)
+    if choose is not None and s.llm_routing == "auto" and s.groq_fast_model and s.groq_fast_model != s.groq_model:
+        from .routing import RouterLLM
+
+        return RouterLLM(groq.LLM(model=s.groq_fast_model, **common), strong, choose)
+    return strong
 
 
 def _cartesia(s: Settings, language: str) -> VoiceTTS:
@@ -141,17 +149,19 @@ def build_tts(s: Settings, language: str = "en") -> tuple[lk_tts.TTS, list[Voice
     return lk_tts.FallbackAdapter([e.engine for e in engines], max_retry_per_tts=1), engines
 
 
-def build_stack(s: Settings, language: str = "en") -> VoiceStack:
+def build_stack(s: Settings, language: str = "en", choose: Callable[[Any], str] | None = None) -> VoiceStack:
     tts, engines = build_tts(s, language)
+    llm = build_llm(s, choose)
     return VoiceStack(
         stt=build_stt(s),
-        llm=build_llm(s),
+        llm=llm,
         tts=tts,
         tts_engines=engines,
         models={
             "stt": f"deepgram/{s.stt_model}:{s.stt_language}",
             "llm": f"groq/{s.groq_model}",
             "llm_fallback": f"groq/{s.groq_fallback_model}",
+            **({"llm_fast": f"groq/{s.groq_fast_model}"} if type(llm).__name__ == "RouterLLM" else {}),
             "tts": " > ".join(f"{e.provider}" for e in engines),
         },
     )

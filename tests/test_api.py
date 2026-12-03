@@ -9,8 +9,11 @@ def test_health_and_public_reads(client):
     assert h["status"] == "ok" and "GROQ_API_KEY" in h["voice_keys_missing"]
     assert len(client.get("/api/doctors").json()) == 7
     assert client.get("/api/doctors", params={"q": "heart"}).json()[0]["id"] == "dr-vikram-mehta"
-    faq = client.get("/api/clinic", params={"topic": "parking"}).json()
-    assert faq["faqs"][0]["topic"] == "parking"
+    info = client.get("/api/clinic").json()
+    assert info["clinic"]["assistant_name"] == "Asha" and "clinic-basics.md" in info["knowledge_base"]
+    kb = client.get("/api/kb/search", params={"q": "is there parking"}).json()
+    assert kb["found"] and kb["results"][0]["source"].endswith(".md")
+    assert client.get("/api/kb/search", params={"q": "who won the cricket match"}).json()["found"] is False
     avail = client.get("/api/availability", params={"doctor": "ENT", "date": "tomorrow"}).json()
     assert avail["results"][0]["doctor_id"] == "dr-sana-qureshi"
 
@@ -27,7 +30,7 @@ def test_writes_need_agent_key(client, headers):
         "doctor_id": "dr-ananya-rao", "date": "2026-12-03", "time": "10:00",
         "patient_name": "Rahul Sharma", "phone": "9876543210"}, headers=headers)
     assert r.status_code == 401
-    assert client.post("/api/appointments/lookup", json={"phone": "9876543210"}, headers=headers).status_code == 401
+    assert client.post("/api/appointments/lookup", json={"phone": "9876543210", "patient_name": "Rahul Sharma"}, headers=headers).status_code == 401
 
 
 def test_booking_flow_over_http(client):
@@ -42,12 +45,17 @@ def test_booking_flow_over_http(client):
     assert clash.status_code == 409 and clash.json()["error"] == "slot_taken"
     assert clash.json()["alternatives"]
 
-    found = client.post("/api/appointments/lookup", headers=AGENT_HEADERS, json={"phone": "9876543210"}).json()
+    found = client.post("/api/appointments/lookup", headers=AGENT_HEADERS,
+                        json={"phone": "9876543210", "patient_name": "rahul sharma"}).json()
     assert found["count"] == 1
+    # a phone number alone (or with the wrong name) reveals nothing
+    assert client.post("/api/appointments/lookup", headers=AGENT_HEADERS,
+                       json={"phone": "9876543210", "patient_name": "Meera Joshi"}).status_code == 403
     r = client.post(f"/api/appointments/{ref}/reschedule", headers=AGENT_HEADERS,
-                    json={"phone": "9876543210", "new_date": "2026-12-04", "new_time": "09:15"})
+                    json={"phone": "9876543210", "patient_name": "Rahul Sharma", "new_date": "2026-12-04", "new_time": "09:15"})
     assert r.status_code == 200 and r.json()["time"] == "09:15"
-    r = client.post(f"/api/appointments/{ref.lower()}/cancel", headers=AGENT_HEADERS, json={"phone": "9876543210"})
+    r = client.post(f"/api/appointments/{ref.lower()}/cancel", headers=AGENT_HEADERS,
+                    json={"phone": "9876543210", "patient_name": "Rahul Sharma"})
     assert r.status_code == 200 and r.json()["status"] == "cancelled"
 
     appts = client.get("/api/dashboard/appointments").json()

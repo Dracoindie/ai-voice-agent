@@ -1,0 +1,97 @@
+[
+  {
+    "query": "What are your timings?",
+    "expect_doc": "clinic-basics",
+    "added_by": "baseline"
+  },
+  {
+    "query": "are you open on sunday",
+    "expect_doc": "clinic-basics",
+    "added_by": "baseline"
+  },
+  {
+    "query": "clinic kab khulta hai",
+    "expect_doc": "clinic-basics",
+    "added_by": "baseline"
+  },
+  {
+    "query": "do you have parking",
+    "expect_doc": "clinic-basics",
+    "added_by": "baseline"
+  },
+  {
+    "query": "where is the clinic",
+    "expect_doc": "clinic-basics",
+    "added_by": "baseline"
+  },
+  {
+    "query": "how do I reach by metro",
+    "expect_doc": "clinic-basics",
+    "added_by": "baseline"
+  },
+  {
+    "query": "is there wheelchair access",
+    "expect_doc": "clinic-basics",
+    "added_by": "baseline"
+  },
+  {
+    "query": "can I pay by UPI",
+    "expect_doc": "fees-and-payment",
+    "added_by": "baseline"
+  },
+  {
+    "query": "do you accept insurance",
+    "expect_doc": "fees-and-payment",
+    "added_by": "baseline"
+  },
+  {
+    "query": "is the follow up visit free",
+    "expect_doc": "fees-and-payment",
+    "added_by": "baseline"
+  },
+  {
+    "query": "what is the fee for general physician",
+    "expect_doc": "fees-and-payment",
+    "added_by": "baseline"
+  },
+  {
+    "query": "what is the cancellation policy",
+    "expect_doc": "appointments-policy",
+    "added_by": "baseline"
+  },
+  {
+    "query": "what should I bring",
+    "expect_doc": "appointments-policy",
+    "added_by": "baseline"
+  },
+  {
+    "query": "are reports shared on whatsapp",
+    "expect_doc": "services",
+    "added_by": "baseline"
+  },
+  {
+    "query": "do you have a pharmacy",
+    "expect_doc": "services",
+    "added_by": "baseline"
+  },
+  {
+    "query": "can my child get vaccinated",
+    "expect_doc": "services",
+    "added_by": "baseline"
+  },
+  {
+    "query": "कल पार्किंग है क्या",
+    "expect_doc": "clinic-basics",
+    "added_by": "baseline"
+  },
+  {
+    "query": "fees kitni hai skin doctor ki",
+    "expect_doc": "doctors",
+    "added_by": "baseline"
+  },
+  {
+    "query": "how much does the heart specialist charge",
+    "expect_doc": "doctors",
+    "added_by": "baseline"
+  }
+]

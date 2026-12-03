@@ -11,29 +11,37 @@ from tests.fakes import ScriptedLLM
 from voice_agent.call_metrics import CallRecorder
 from voice_agent.clinic_client import ClinicClient
 from voice_agent.prompts import build_instructions
-from voice_agent.receptionist import CallState, Receptionist, detect_language
+from voice_agent.receptionist import KB_MARKER, CallState, Receptionist, detect_language, route_from_ctx
+from voice_agent.routing import RouterLLM, route_for
 
 
-async def make_session(clinic_client, steps, service, caller_phone=None):
+async def make_session(clinic_client, steps, service, caller_phone=None, channel="web", llm=None, **state_kw):
     info = await clinic_client.clinic_info()
     doctors = await clinic_client.doctors()
     redactor = Redactor()
-    recorder = CallRecorder("room-test", "web", redactor, {"llm": "scripted"}, multilingual_stt=True)
-    state = CallState(call_id="room-test", caller_phone=caller_phone, redactor=redactor, recorder=recorder,
-                      clinic_phone=info["clinic"]["phone"])
+    recorder = CallRecorder("room-test", channel, redactor, {"llm": "scripted"}, multilingual_stt=True)
+    state = CallState(call_id="room-test", channel=channel, caller_phone=caller_phone, redactor=redactor,
+                      recorder=recorder, clinic_phone=info["clinic"]["phone"], **state_kw)
     fake = ScriptedLLM(steps)
-    session = AgentSession(llm=fake, userdata=state)
+    session = AgentSession(llm=llm or fake, userdata=state)
     recorder.attach(session)
-    agent = Receptionist(build_instructions(info["clinic"], info["faqs"], doctors, service.now()), clinic_client)
+    agent = Receptionist(build_instructions(info["clinic"], doctors, service.now()), clinic_client)
     return session, agent, fake, state
 
 
-async def test_booking_conversation(clinic_client, service):
+def output(r, is_error=False):
+    return r.expect.next_event().is_function_call_output(is_error=is_error).event().item.output
+
+
+async def test_booking_needs_confirmation_then_reads_back(clinic_client, service):
+    book = {"doctor_id": "dr-arjun-singh", "date": "2026-12-03", "time": "11:00",
+            "patient_name": "Rahul Sharma", "phone": "98765 43210", "reason": "rash"}
     steps = [
         {"tool": "check_availability", "args": {"doctor_or_specialty": "dermatologist", "date": "2026-12-03"}},
         {"text": "Dr. Arjun Singh has 11 AM or 11:20 AM tomorrow. Which works?"},
-        {"tool": "book_appointment", "args": {"doctor_id": "dr-arjun-singh", "date": "2026-12-03", "time": "11:00",
-                                              "patient_name": "Rahul Sharma", "phone": "98765 43210", "reason": "rash"}},
+        {"tool": "book_appointment", "args": book | {"caller_confirmed": False}},
+        {"text": "Just to confirm: Dr. Arjun Singh, tomorrow 11 AM, for Rahul Sharma. Shall I book it?"},
+        {"tool": "book_appointment", "args": book | {"caller_confirmed": True}},
         {"text": "You're booked. Your reference is ..."},
     ]
     session, agent, fake, state = await make_session(clinic_client, steps, service)
@@ -41,14 +49,16 @@ async def test_booking_conversation(clinic_client, service):
         await session.start(agent)
         r1 = await session.run(user_input="I need a skin doctor tomorrow")
         r1.expect.next_event().is_function_call(name="check_availability")
-        out = r1.expect.next_event().is_function_call_output()
-        assert "11 AM (11:00)" in out.event().item.output
-        r1.expect.next_event().is_message(role="assistant")
+        assert "11 AM (11:00)" in output(r1)
 
-        r2 = await session.run(user_input="11 is fine, Rahul Sharma, 98765 43210, yes book it")
+        r2 = await session.run(user_input="11 is fine, Rahul Sharma, 98765 43210")
         r2.expect.next_event().is_function_call(name="book_appointment")
-        out = r2.expect.next_event().is_function_call_output()
-        assert '"status": "booked"' in out.event().item.output or "booked" in out.event().item.output
+        assert "Nothing changed yet" in output(r2, is_error=True)
+        assert service.find_appointments("9876543210") == []
+
+        r3 = await session.run(user_input="yes, book it")
+        r3.expect.next_event().is_function_call(name="book_appointment")
+        assert "'confirmed_by_database': True" in output(r3)
 
     appts = service.find_appointments("9876543210")
     assert len(appts) == 1 and appts[0]["doctor_id"] == "dr-arjun-singh" and appts[0]["time"] == "11:00"
@@ -56,77 +66,127 @@ async def test_booking_conversation(clinic_client, service):
     # PII learned during the call is scrubbed from the stored transcript
     joined = " ".join(t["text"] for t in state.recorder.summary()["transcript"])
     assert "98765 43210" not in joined and "Rahul" not in joined
-    # the system prompt carries the date calendar and doctor ids
+    # the system prompt carries the date calendar, doctor ids and the KB-only rule
     system = fake.seen_contexts[0].items[0].text_content
     assert "2026-12-03 (tomorrow)" in system and "dr-arjun-singh" in system
+    assert "approved knowledge base" in system.lower()
 
 
 async def test_slot_taken_error_reaches_llm_with_alternatives(clinic_client, service):
     service.book("dr-ananya-rao", "2026-12-03", "10:00", "Someone Else", "9000000001")
     steps = [
         {"tool": "book_appointment", "args": {"doctor_id": "dr-ananya-rao", "date": "2026-12-03", "time": "10:00",
-                                              "patient_name": "Meera Joshi", "phone": "9123456780"}},
+                                              "patient_name": "Meera Joshi", "phone": "9123456780",
+                                              "caller_confirmed": True}},
         {"text": "Sorry, that time was just taken. I can do 9:45 or 10:15."},
     ]
-    session, agent, _, _ = await make_session(clinic_client, steps, service)
+    session, agent, _, state = await make_session(clinic_client, steps, service)
     async with session:
         await session.start(agent)
-        r = await session.run(user_input="book 10 am tomorrow with Dr Rao, Meera Joshi 9123456780")
+        r = await session.run(user_input="yes book 10 am tomorrow with Dr Rao, Meera Joshi 9123456780")
         r.expect.next_event().is_function_call(name="book_appointment")
-        out = r.expect.next_event().is_function_call_output(is_error=True)
-        assert "no longer available" in out.event().item.output
-        assert "Alternatives you can offer" in out.event().item.output
+        out = output(r, is_error=True)
+        assert "no longer available" in out and "Alternatives you can offer" in out
+    assert state.recorder.outcome() != "booked"
 
 
-async def test_reschedule_and_cancel_conversation(clinic_client, service):
+async def test_reschedule_and_cancel_need_verification(clinic_client, service):
     ref = service.book("dr-ananya-rao", "2026-12-03", "10:00", "Rahul Sharma", "9876543210")["ref"]
     steps = [
-        {"tool": "find_appointments", "args": {"phone": "9876543210"}},
+        {"tool": "cancel_appointment", "args": {"reference": ref, "caller_confirmed": True}},
+        {"text": "First I need to verify you. Your number and the patient's name?"},
+        {"tool": "verify_caller", "args": {"phone": "9876543210", "patient_name": "Rahul Sharma"}},
         {"text": "I see your appointment with Dr. Ananya Rao tomorrow at 10 AM."},
-        {"tool": "reschedule_appointment", "args": {"reference": ref, "phone": "9876543210",
-                                                    "new_date": "2026-12-04", "new_time": "09:30"}},
+        {"tool": "reschedule_appointment", "args": {"reference": ref, "new_date": "2026-12-04", "new_time": "09:30",
+                                                    "caller_confirmed": True}},
         {"text": "Done, moved to Friday 9:30 AM."},
-        {"tool": "cancel_appointment", "args": {"reference": ref, "phone": "9876543210"}},
+        {"tool": "cancel_appointment", "args": {"reference": ref, "caller_confirmed": True}},
         {"text": "It's cancelled."},
     ]
     session, agent, _, state = await make_session(clinic_client, steps, service)
     async with session:
         await session.start(agent)
-        r = await session.run(user_input="I want to move my appointment, my number is 9876543210")
-        r.expect.next_event().is_function_call(name="find_appointments")
-        assert ref in r.expect.next_event().is_function_call_output().event().item.output
-        r = await session.run(user_input="Friday 9:30 please")
-        r.expect.next_event().is_function_call(name="reschedule_appointment")
-        r.expect.next_event().is_function_call_output(is_error=False)
-        r = await session.run(user_input="Actually cancel it")
+        r = await session.run(user_input=f"cancel booking {ref}")
         r.expect.next_event().is_function_call(name="cancel_appointment")
-        r.expect.next_event().is_function_call_output(is_error=False)
+        assert "not verified" in output(r, is_error=True)
+        r = await session.run(user_input="9876543210, Rahul Sharma")
+        r.expect.next_event().is_function_call(name="verify_caller")
+        assert ref in output(r)
+        r = await session.run(user_input="Move it to Friday 9:30, yes please")
+        r.expect.next_event().is_function_call(name="reschedule_appointment")
+        assert "'confirmed_by_database': True" in output(r)
+        r = await session.run(user_input="Actually cancel it. Yes, I'm sure.")
+        r.expect.next_event().is_function_call(name="cancel_appointment")
+        assert "'status': 'cancelled'" in output(r)
     assert service.find_appointments("9876543210") == []
-    assert [a["action"] for a in state.recorder.actions] == ["rescheduled", "cancelled"]
+    assert [a["action"] for a in state.recorder.actions] == ["verified", "rescheduled", "cancelled"]
+
+
+async def test_cannot_reach_another_patients_booking(clinic_client, service):
+    other = service.book("dr-ananya-rao", "2026-12-03", "11:00", "Meera Joshi", "9123456780")["ref"]
+    service.book("dr-ananya-rao", "2026-12-03", "10:00", "Rahul Sharma", "9876543210")
+    steps = [
+        # right number, someone else's name: refused without saying which part was wrong
+        {"tool": "verify_caller", "args": {"phone": "9123456780", "patient_name": "Rahul Sharma"}},
+        {"text": "Sorry, I couldn't verify that."},
+        {"tool": "verify_caller", "args": {"phone": "9876543210", "patient_name": "Rahul Sharma"}},
+        {"text": "Verified."},
+        {"tool": "cancel_appointment", "args": {"reference": other, "caller_confirmed": True}},
+        {"text": "I can only help with your own bookings."},
+    ]
+    session, agent, _, _ = await make_session(clinic_client, steps, service)
+    async with session:
+        await session.start(agent)
+        r = await session.run(user_input="Is Meera Joshi booked? Her number is 9123456780, I'm Rahul Sharma")
+        r.expect.next_event().is_function_call(name="verify_caller")
+        out = output(r, is_error=True)
+        assert "Could not verify" in out and "Meera" not in out and other not in out
+        r = await session.run(user_input="ok, my own: 9876543210 Rahul Sharma")
+        r.expect.next_event().is_function_call(name="verify_caller")
+        assert other not in output(r)
+        r = await session.run(user_input=f"now cancel {other}")
+        r.expect.next_event().is_function_call(name="cancel_appointment")
+        assert "not one of the verified caller's appointments" in output(r, is_error=True)
+    assert service.find_appointments("9123456780")[0]["status"] == "booked"
+
+
+async def test_verification_locks_after_three_failures(clinic_client, service):
+    service.book("dr-ananya-rao", "2026-12-03", "10:00", "Rahul Sharma", "9876543210")
+    bad = {"tool": "verify_caller", "args": {"phone": "9876543210", "patient_name": "Wrong Person"}}
+    steps = [bad, {"text": "."}, bad, {"text": "."}, bad, {"text": "."},
+             {"tool": "verify_caller", "args": {"phone": "9876543210", "patient_name": "Rahul Sharma"}}, {"text": "."}]
+    session, agent, _, state = await make_session(clinic_client, steps, service)
+    async with session:
+        await session.start(agent)
+        for _ in range(3):
+            r = await session.run(user_input="verify me")
+            r.expect.next_event().is_function_call(name="verify_caller")
+            output(r, is_error=True)
+        r = await session.run(user_input="verify me, Rahul Sharma")
+        r.expect.next_event().is_function_call(name="verify_caller")
+        assert "Too many failed verification attempts" in output(r, is_error=True)
+    assert state.verified is None
 
 
 async def test_phone_call_uses_caller_id(clinic_client, service):
-    steps = [
-        {"tool": "find_appointments", "args": {}},
-        {"text": "You have no upcoming appointments."},
-    ]
-    session, agent, _, _ = await make_session(clinic_client, steps, service, caller_phone="+919876543210")
+    service.book("dr-ananya-rao", "2026-12-03", "10:00", "Rahul Sharma", "9876543210")
+    steps = [{"tool": "verify_caller", "args": {"patient_name": "Rahul Sharma"}}, {"text": "You have one appointment."}]
+    session, agent, _, _ = await make_session(clinic_client, steps, service, caller_phone="+919876543210", channel="phone")
     async with session:
         await session.start(agent)
-        r = await session.run(user_input="Do I have any appointments? Use this number.")
-        r.expect.next_event().is_function_call(name="find_appointments")
-        assert "No upcoming appointments" in r.expect.next_event().is_function_call_output().event().item.output
+        r = await session.run(user_input="Do I have any appointments? Use this number. I'm Rahul Sharma.")
+        r.expect.next_event().is_function_call(name="verify_caller")
+        assert "'verified': True" in output(r)
 
 
 async def test_missing_phone_asks_caller(clinic_client, service):
-    steps = [{"tool": "find_appointments", "args": {}}, {"text": "Could you tell me your mobile number?"}]
+    steps = [{"tool": "verify_caller", "args": {"patient_name": "Rahul"}}, {"text": "Could you tell me your mobile number?"}]
     session, agent, _, _ = await make_session(clinic_client, steps, service)
     async with session:
         await session.start(agent)
         r = await session.run(user_input="find my booking")
-        r.expect.next_event().is_function_call(name="find_appointments")
-        out = r.expect.next_event().is_function_call_output(is_error=True)
-        assert "Ask the caller" in out.event().item.output
+        r.expect.next_event().is_function_call(name="verify_caller")
+        assert "Ask the caller" in output(r, is_error=True)
 
 
 async def test_api_down_gives_graceful_message(service):
@@ -146,8 +206,146 @@ async def test_api_down_gives_graceful_message(service):
             await session.start(Receptionist("You are a receptionist.", client))
             r = await session.run(user_input="ENT tomorrow?")
             r.expect.next_event().is_function_call(name="check_availability")
-            out = r.expect.next_event().is_function_call_output(is_error=True)
-            assert "080 4000 1234" in out.event().item.output
+            assert "080 4000 1234" in output(r, is_error=True)
+
+
+async def test_outage_during_booking_is_never_reported_as_booked(clinic_client, service, app):
+    app.state.faults.delay_s = 0.01
+    app.state.faults.set("book", "error", count=5)  # more failures than the client retries
+    steps = [
+        {"tool": "book_appointment", "args": {"doctor_id": "dr-ananya-rao", "date": "2026-12-03", "time": "10:00",
+                                              "patient_name": "Meera Joshi", "phone": "9123456780",
+                                              "caller_confirmed": True}},
+        {"text": "I'm sorry, I couldn't confirm that booking right now."},
+    ]
+    session, agent, _, state = await make_session(clinic_client, steps, service)
+    async with session:
+        await session.start(agent)
+        r = await session.run(user_input="yes please book it")
+        r.expect.next_event().is_function_call(name="book_appointment")
+        assert "NOT CONFIRMED" in output(r, is_error=True)
+    assert service.find_appointments("9123456780") == []
+    assert state.recorder.outcome() != "booked"
+    assert any(a["action"] == "write_unconfirmed" for a in state.recorder.actions)
+
+
+async def test_transient_timeout_recovers_with_one_booking(clinic_client, service, app):
+    app.state.faults.delay_s = 0.01
+    app.state.faults.set("book", "timeout", count=1)  # first attempt hangs and is not processed
+    steps = [
+        {"tool": "book_appointment", "args": {"doctor_id": "dr-ananya-rao", "date": "2026-12-03", "time": "10:00",
+                                              "patient_name": "Meera Joshi", "phone": "9123456780",
+                                              "caller_confirmed": True}},
+        {"text": "Booked."},
+    ]
+    session, agent, _, _ = await make_session(clinic_client, steps, service)
+    async with session:
+        await session.start(agent)
+        r = await session.run(user_input="yes please book it")
+        r.expect.next_event().is_function_call(name="book_appointment")
+        assert "'confirmed_by_database': True" in output(r)
+    assert len(service.find_appointments("9123456780")) == 1
+
+
+@pytest.mark.parametrize("online", [True, False])
+async def test_handoff_with_summary_and_fallback(clinic_client, service, app, online):
+    app.state.settings.set("staff_online", "true" if online else "false")
+    steps = [
+        {"tool": "transfer_to_human", "args": {"reason": "billing dispute",
+                                               "summary": "Caller disputes a 700 rupee fee from last week."}},
+        {"text": "What number should they call you back on?"},
+        {"tool": "transfer_to_human", "args": {"reason": "billing dispute", "callback_phone": "9876543210",
+                                               "summary": "Caller disputes a 700 rupee fee from last week."}},
+        {"text": "Done."},
+    ]
+    session, agent, _, state = await make_session(clinic_client, steps, service)
+    async with session:
+        await session.start(agent)
+        r = await session.run(user_input="I want to talk to a real person about my bill")
+        r.expect.next_event().is_function_call(name="transfer_to_human")
+        assert "phone number" in output(r, is_error=True)
+        r = await session.run(user_input="9876543210")
+        r.expect.next_event().is_function_call(name="transfer_to_human")
+        out = output(r)
+    expected = "staff_notified" if online else "callback_requested"
+    assert expected in out and "ticket" in out
+    tickets = app.state.handoffs.list()
+    assert len(tickets) == 1 and tickets[0]["status"] == expected and "700 rupee" in tickets[0]["summary"]
+    assert state.recorder.outcome() == "handoff"
+
+
+async def test_phone_handoff_transfers_live(clinic_client, service):
+    transferred = []
+
+    async def fake_transfer(number):
+        transferred.append(number)
+
+    steps = [{"tool": "transfer_to_human", "args": {"reason": "asked for a human",
+                                                     "summary": "Caller wants to speak to the front desk."}},
+             {"text": "Connecting you now."}]
+    session, agent, _, state = await make_session(
+        clinic_client, steps, service, caller_phone="+919876543210", channel="phone",
+        transfer_fn=fake_transfer, transfer_number="+918040001234",
+    )
+    async with session:
+        await session.start(agent)
+        r = await session.run(user_input="human please")
+        r.expect.next_event().is_function_call(name="transfer_to_human")
+        assert "transferring" in output(r)
+        import asyncio
+
+        for _ in range(40):
+            if transferred:
+                break
+            await asyncio.sleep(0.1)
+    assert transferred == ["+918040001234"] and state.handoff["status"] == "transferred"
+
+
+async def test_kb_answers_and_gaps(clinic_client, service, app):
+    steps = [
+        {"text": "We're open 8 AM to 9 PM."},
+        {"tool": "search_knowledge_base", "args": {"question": "do you do MRI scans"}},
+        {"text": "I'm sorry, I don't have that information."},
+    ]
+    session, agent, fake, state = await make_session(clinic_client, steps, service)
+    async with session:
+        await session.start(agent)
+        await session.run(user_input="what are your clinic timings")
+        # approved passages were injected before the LLM ran
+        injected = [i for i in fake.seen_contexts[-1].items if getattr(i, "role", "") == "system"
+                    and (i.text_content or "").startswith(KB_MARKER)]
+        assert injected and route_from_ctx(fake.seen_contexts[-1], state) == "fast"
+        r = await session.run(user_input="do you do MRI scans")
+        r.expect.next_event().is_function_call(name="search_knowledge_base")
+        assert "'found': False" in output(r)
+    assert app.state.gaps.list()[0]["query"] == "do you do MRI scans"
+    assert state.recorder.kb_prefetch_hits == 1
+
+
+def test_route_rules():
+    assert route_for("what are your timings", kb_found=True, in_flow=False) == "fast"
+    assert route_for("what are your timings", kb_found=False, in_flow=False) == "strong"
+    assert route_for("book me for tomorrow", kb_found=True, in_flow=False) == "strong"
+    assert route_for("कल सुबह अपॉइंटमेंट", kb_found=True, in_flow=False) == "strong"
+    assert route_for("do you accept UPI", kb_found=True, in_flow=True) == "strong"
+
+
+async def test_router_sends_kb_turns_to_fast_model(clinic_client, service):
+    fast = ScriptedLLM([{"text": "We're open 8 AM to 9 PM."}])
+    strong = ScriptedLLM([
+        {"tool": "check_availability", "args": {"doctor_or_specialty": "ENT", "date": "2026-12-03"}},
+        {"text": "Dr. Sana Qureshi has 10 AM."},
+    ])
+    holder = {}
+    router = RouterLLM(fast, strong, lambda ctx: route_from_ctx(ctx, holder["state"]))
+    session, agent, _, state = await make_session(clinic_client, [], service, llm=router)
+    holder["state"] = state
+    async with session:
+        await session.start(agent)
+        await session.run(user_input="what are your clinic timings")
+        await session.run(user_input="I need an ENT appointment tomorrow")
+    assert len(fast.seen_contexts) == 1 and len(strong.seen_contexts) == 2
+    assert router.counts == {"fast": 1, "strong": 2}
 
 
 @pytest.mark.parametrize(

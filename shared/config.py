@@ -56,6 +56,10 @@ class Settings:
     groq_fallback_model: str = field(
         default_factory=lambda: _env("GROQ_FALLBACK_MODEL", "llama-3.1-8b-instant")
     )
+    # Routing: "auto" sends simple knowledge-base turns to the fast model and anything
+    # that may change a booking to the strong one; "off" always uses GROQ_MODEL.
+    llm_routing: str = field(default_factory=lambda: _env("LLM_ROUTING", "auto").lower())
+    groq_fast_model: str = field(default_factory=lambda: _env("GROQ_FAST_MODEL", "llama-3.1-8b-instant"))
     stt_language: str = field(default_factory=lambda: _env("DEEPGRAM_LANGUAGE", "multi"))
     stt_model: str = field(default_factory=lambda: _env("DEEPGRAM_MODEL", "nova-3"))
     tts_provider: str = field(default_factory=lambda: _env("TTS_PROVIDER", "cartesia").lower())
@@ -68,6 +72,11 @@ class Settings:
     noise_cancellation: bool = field(default_factory=lambda: _bool("ENABLE_NOISE_CANCELLATION", True))
     thinking_sound: bool = field(default_factory=lambda: _bool("ENABLE_THINKING_SOUND", True))
     max_call_minutes: int = field(default_factory=lambda: int(_env("MAX_CALL_MINUTES", "10")))
+    # Knowledge-base and read-only tools come from the clinic MCP server (/mcp);
+    # the agent falls back to built-in tools if it can't connect.
+    use_mcp: bool = field(default_factory=lambda: _bool("USE_MCP", True))
+    # Phone calls: transfer here when staff are available (E.164, e.g. +918040001234).
+    human_transfer_number: str = field(default_factory=lambda: _env("HUMAN_TRANSFER_NUMBER"))
 
     # Clinic API
     api_base_url: str = field(default_factory=lambda: _env("API_BASE_URL", "http://localhost:8000").rstrip("/"))

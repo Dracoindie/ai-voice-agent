@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import re
 import secrets
 import sqlite3
 from collections.abc import Callable
@@ -29,6 +30,26 @@ from .timeparse import (
 )
 
 _REF_ALPHABET = "ACDEFGHJKMNPQRTUVWXY34679"  # no 0/O, 1/I/L, 2/Z, 5/S, 8/B look- or sound-alikes
+
+
+def name_matches(given: str, stored: str) -> bool:
+    """Tolerant name check for identity verification: speech recognition may
+    misspell names ("Raahul Sharma"), so compare with a similarity ratio. The
+    first name must match closely; a surname, if the caller gave one, too."""
+    g = [w for w in re.sub(r"[^a-z\s]", " ", (given or "").lower()).split() if w not in {"mr", "mrs", "ms", "dr"}]
+    st = re.sub(r"[^a-z\s]", " ", (stored or "").lower()).split()
+    if not g or not st:
+        return False
+    if difflib.SequenceMatcher(None, " ".join(g), " ".join(st)).ratio() >= 0.85:
+        return True
+    if difflib.SequenceMatcher(None, g[0], st[0]).ratio() < 0.8:
+        return False
+    if len(g) > 1 and len(st) > 1:
+        return difflib.SequenceMatcher(None, g[-1], st[-1]).ratio() >= 0.7
+    return True
+
+
+RESOLVED_OUTCOMES = {"booked", "rescheduled", "cancelled", "answered"}
 
 
 class ClinicError(Exception):
@@ -439,21 +460,51 @@ class ClinicService:
         today = self.today().isoformat()
         return [self._appointment_view(r) for r in rows if include_past or r["date"] >= today]
 
-    def _owned_appointment(self, ref: str, phone: str) -> sqlite3.Row:
+    def verify_identity(self, phone: str, patient_name: str) -> list[dict[str, Any]]:
+        """Return the caller's upcoming appointments only if the phone number AND the
+        patient name match a booking. One generic error for every failure, so a
+        caller can't learn whether a number or a name exists."""
+        phone_n = self._normalize_phone(phone)
+        rows = self.db.connect().execute(
+            "SELECT * FROM appointments WHERE phone_hash = ? AND status = 'booked' AND date >= ? ORDER BY date, time",
+            (self.vault.phone_hash(phone_n), self.today().isoformat()),
+        ).fetchall()
+        mine = [r for r in rows if name_matches(patient_name, self.vault.decrypt(r["patient_name_enc"]))]
+        if not mine:
+            raise ClinicError(
+                "identity_not_verified",
+                "Could not verify an upcoming booking for that phone number and name.",
+                status=403,
+            )
+        return [self._appointment_view(r) for r in mine]
+
+    def _owned_appointment(self, ref: str, phone: str, patient_name: str | None = None) -> sqlite3.Row:
         ref_n = "".join(ch for ch in (ref or "").upper() if ch.isalnum())
         phone_n = self._normalize_phone(phone)
         row = self.db.connect().execute("SELECT * FROM appointments WHERE ref = ?", (ref_n,)).fetchone()
-        # Same error whether the ref doesn't exist or belongs to another number,
-        # so the API can't be used to probe other patients' bookings.
-        if not row or row["phone_hash"] != self.vault.phone_hash(phone_n):
+        # Same error whether the ref doesn't exist, belongs to another number or the
+        # name doesn't match, so the API can't be used to probe other patients' bookings.
+        if (
+            not row
+            or row["phone_hash"] != self.vault.phone_hash(phone_n)
+            or (patient_name is not None and not name_matches(patient_name, self.vault.decrypt(row["patient_name_enc"])))
+        ):
             raise ClinicError(
                 "appointment_not_found",
-                "No appointment found for that reference and phone number. Look it up by phone number instead.",
+                "No appointment found for that reference, phone number and name.",
                 status=404,
             )
         if row["status"] != "booked":
             raise ClinicError("already_cancelled", "That appointment was already cancelled.", status=409)
         return row
+
+    def appointment_status(self, ref: str, phone: str) -> dict[str, Any]:
+        """Read-back used by the agent to verify a write really landed."""
+        ref_n = "".join(ch for ch in (ref or "").upper() if ch.isalnum())
+        row = self.db.connect().execute("SELECT * FROM appointments WHERE ref = ?", (ref_n,)).fetchone()
+        if not row or row["phone_hash"] != self.vault.phone_hash(self._normalize_phone(phone)):
+            raise ClinicError("appointment_not_found", "No appointment found.", status=404)
+        return self._appointment_view(row)
 
     def reschedule(
         self,
@@ -463,10 +514,11 @@ class ClinicService:
         new_time: str,
         new_doctor_id: str | None = None,
         call_id: str | None = None,
+        patient_name: str | None = None,
     ) -> dict[str, Any]:
         conn = self.db.connect()
         with self.db.write_lock:
-            row = self._owned_appointment(ref, phone)
+            row = self._owned_appointment(ref, phone, patient_name)
             doc = self.get_doctor(new_doctor_id or row["doctor_id"])
             d = self._parse_date(new_date)
             t = self._parse_time(new_time)
@@ -497,10 +549,12 @@ class ClinicService:
         result["confirmation"] = f"Moved to {result['when']} with {doc['name']}. Reference stays {' '.join(updated['ref'])}."
         return result
 
-    def cancel(self, ref: str, phone: str, reason: str = "", call_id: str | None = None) -> dict[str, Any]:
+    def cancel(
+        self, ref: str, phone: str, reason: str = "", call_id: str | None = None, patient_name: str | None = None
+    ) -> dict[str, Any]:
         conn = self.db.connect()
         with self.db.write_lock:
-            row = self._owned_appointment(ref, phone)
+            row = self._owned_appointment(ref, phone, patient_name)
             conn.execute("BEGIN IMMEDIATE")
             try:
                 conn.execute(
@@ -533,14 +587,9 @@ class ClinicService:
         return [self._appointment_view(r) for r in self.db.connect().execute(sql, args).fetchall()]
 
     # ----------------------------------------------------------------- FAQs
-    def faq(self, topic: str | None = None) -> dict[str, Any]:
-        faqs = self.config.get("faqs", [])
-        if topic:
-            t = topic.lower()
-            hits = [f for f in faqs if t in f["topic"] or f["topic"].replace("_", " ") in t]
-            if hits:
-                faqs = hits
-        return {"clinic": self.clinic, "faqs": faqs}
+    def clinic_info(self) -> dict[str, Any]:
+        """Approved clinic basics. Detailed answers come from the knowledge base."""
+        return {"clinic": self.clinic}
 
     # ----------------------------------------------------------------- calls
     def start_call(self, call_id: str, channel: str = "web", language: str | None = None) -> None:
@@ -611,17 +660,27 @@ class ClinicService:
 
     def stats(self) -> dict[str, Any]:
         conn = self.db.connect()
-        appts = conn.execute(
-            "SELECT status, COUNT(*) AS n FROM appointments GROUP BY status"
+        appts = conn.execute("SELECT status, COUNT(*) AS n FROM appointments GROUP BY status").fetchall()
+        events = conn.execute(
+            "SELECT event, COUNT(*) AS n FROM appointment_events WHERE call_id IS NOT NULL GROUP BY event"
         ).fetchall()
-        events = conn.execute("SELECT event, COUNT(*) AS n FROM appointment_events WHERE call_id IS NOT NULL GROUP BY event").fetchall()
-        calls = [json.loads(r["summary"] or "{}") | {"outcome": r["outcome"]} for r in conn.execute(
-            "SELECT summary, outcome FROM calls WHERE status = 'completed'"
-        ).fetchall()]
+        calls = [
+            json.loads(r["summary"] or "{}") | {"outcome": r["outcome"]}
+            for r in conn.execute("SELECT summary, outcome FROM calls WHERE status = 'completed'").fetchall()
+        ]
         e2e = sorted(v for c in calls for v in c.get("latency", {}).get("e2e_ms_all", []) if v)
-        costs = [c.get("cost", {}).get("total_usd", 0) for c in calls]
+        costs = [c.get("cost", {}).get("total_usd", 0) or 0 for c in calls]
         durations = [c.get("duration_s") or 0 for c in calls]
-        completed = sum(1 for c in calls if c.get("outcome") in {"booked", "rescheduled", "cancelled", "answered"})
+        resolved = [c for c in calls if c.get("outcome") in RESOLVED_OUTCOMES]
+        usage_tot: dict[str, float] = {}
+        for c in calls:
+            for k, v in (c.get("usage") or {}).items():
+                if isinstance(v, (int, float)):
+                    usage_tot[k] = usage_tot.get(k, 0) + v
+        handoffs = conn.execute("SELECT status, summary FROM handoffs").fetchall()
+        handoff_ok = sum(
+            1 for h in handoffs if h["status"] in {"transferred", "staff_notified", "callback_requested", "resolved"} and len(h["summary"]) >= 10
+        )
 
         def pct(p: float) -> float | None:
             if not e2e:
@@ -629,14 +688,25 @@ class ClinicService:
             k = min(len(e2e) - 1, max(0, round(p / 100 * (len(e2e) - 1))))
             return round(e2e[k])
 
+        total_cost = sum(costs)
         return {
             "appointments": {r["status"]: r["n"] for r in appts},
             "voice_actions": {r["event"]: r["n"] for r in events},
             "calls_completed": len(calls),
             "calls_active": conn.execute("SELECT COUNT(*) FROM calls WHERE status = 'active'").fetchone()[0],
-            "task_completion_rate": round(completed / len(calls), 3) if calls else None,
+            "calls_resolved": len(resolved),
+            "calls_escalated": sum(1 for c in calls if c.get("outcome") == "handoff"),
+            "task_completion_rate": round(len(resolved) / len(calls), 3) if calls else None,
             "latency_ms": {"p50": pct(50), "p90": pct(90), "p95": pct(95), "samples": len(e2e)},
-            "avg_cost_usd": round(sum(costs) / len(costs), 5) if costs else None,
-            "avg_cost_per_minute_usd": round(sum(costs) / (sum(durations) / 60), 5) if sum(durations) > 0 else None,
-            "total_cost_usd": round(sum(costs), 4),
+            "avg_cost_usd": round(total_cost / len(costs), 5) if costs else None,
+            "cost_per_resolved_call_usd": round(total_cost / len(resolved), 5) if resolved else None,
+            "avg_cost_per_minute_usd": round(total_cost / (sum(durations) / 60), 5) if sum(durations) > 0 else None,
+            "total_cost_usd": round(total_cost, 4),
+            "usage_totals": {k: round(v, 1) for k, v in usage_tot.items()},
+            "handoffs": {
+                "total": len(handoffs),
+                "with_context": handoff_ok,
+                "success_rate": round(handoff_ok / len(handoffs), 3) if handoffs else None,
+            },
+            "kb_gaps": conn.execute("SELECT COUNT(*) FROM kb_gaps").fetchone()[0],
         }

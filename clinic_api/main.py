@@ -12,26 +12,41 @@ import logging
 import secrets
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from mcp.server.transport_security import TransportSecuritySettings
 
-from shared.config import get_settings
+from improvement.loop import ImprovementError, ImprovementLoop
+from shared.config import ROOT, get_settings
+from shared.kb import get_kb
 from shared.pii import install_log_redaction
 
 from .crypto import Vault
 from .db import Database, load_clinic_config, seed_from_config
+from .mcp_server import build_mcp
+from .ops import Faults, Handoffs, Idempotency, KBGaps, Settings
 from .schemas import (
     BookRequest,
     CallFinish,
     CallStart,
     CancelRequest,
+    Decision,
+    DraftUpdate,
+    FaultRequest,
+    GapRequest,
+    HandoffRequest,
+    HandoffUpdate,
     LookupRequest,
     RescheduleRequest,
     SessionRequest,
     SessionResponse,
+    StaffRequest,
+    VerifyRequest,
 )
 from .security import RateLimiter, require_agent_key, require_dashboard_token
 from .service import ClinicError, ClinicService
@@ -69,9 +84,32 @@ def seed_demo_appointments(service: ClinicService) -> None:
     log.info("seeded %d demo appointments", len(DEMO_PATIENTS))
 
 
+def _init_state(app: FastAPI) -> None:
+    service = app.state.service
+    settings = get_settings()
+    app.state.idem = Idempotency(service)
+    app.state.settings = Settings(service)
+    app.state.handoffs = Handoffs(service, app.state.settings)
+    app.state.gaps = KBGaps(service)
+    kb_dir = getattr(app.state, "kb_dir", None) or get_kb().directory
+    app.state.loop = ImprovementLoop(
+        service,
+        kb_dir,
+        getattr(app.state, "versions_dir", None) or Path(settings.database_path).parent / "kb_versions",
+        getattr(app.state, "regressions_path", None) or ROOT / "tests" / "regressions" / "kb_regressions.json",
+    )
+
+
 def create_app(service: ClinicService | None = None) -> FastAPI:
     settings = get_settings()
     install_log_redaction(configure_basic=True)
+
+    mcp = build_mcp(lambda: app.state.service, on_gap=lambda q, score: app.state.gaps.log(q, score, None))
+    # DNS-rebinding protection is off because every /mcp request must carry the agent key.
+    mcp_app = mcp.streamable_http_app(
+        stateless_http=True, json_response=True, streamable_http_path="/",
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -80,7 +118,9 @@ def create_app(service: ClinicService | None = None) -> FastAPI:
             app.state.service = build_service()
             if settings.seed_demo_data:
                 seed_demo_appointments(app.state.service)
-        yield
+        _init_state(app)
+        async with mcp.session_manager.run():
+            yield
 
     app = FastAPI(
         title="Clinic Voice Agent API",
@@ -89,12 +129,26 @@ def create_app(service: ClinicService | None = None) -> FastAPI:
         lifespan=lifespan,
     )
     app.state.service = service
+    app.state.faults = Faults()
     limiter = RateLimiter(settings.session_rate_limit_per_min)
+    if service is not None:
+        _init_state(app)
+
+    @app.middleware("http")
+    async def mcp_auth(request: Request, call_next):
+        # The MCP endpoint is for the agent and trusted tools: same key as the agent.
+        if request.url.path.startswith("/mcp"):
+            import hmac
+
+            key = request.headers.get("x-agent-key", "")
+            if not key or not hmac.compare_digest(key, get_settings().agent_api_key):
+                return JSONResponse({"detail": "missing or invalid X-Agent-Key"}, status_code=401)
+        return await call_next(request)
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins,
-        allow_methods=["GET", "POST"],
+        allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type", "Authorization"],
     )
 
@@ -127,8 +181,15 @@ def create_app(service: ClinicService | None = None) -> FastAPI:
         }
 
     @app.get("/api/clinic")
-    def clinic(request: Request, topic: str | None = Query(default=None, max_length=40)) -> dict[str, Any]:
-        return svc(request).faq(topic)
+    def clinic(request: Request) -> dict[str, Any]:
+        info = svc(request).clinic_info()
+        kb = get_kb()
+        info["knowledge_base"] = sorted({p.source for p in kb.passages})
+        return info
+
+    @app.get("/api/kb/search")
+    def kb_search(q: str = Query(min_length=2, max_length=300)) -> dict[str, Any]:
+        return get_kb().answer(q)
 
     @app.get("/api/doctors")
     def doctors(request: Request, q: str | None = Query(default=None, max_length=60)) -> list[dict[str, Any]]:
@@ -184,24 +245,100 @@ def create_app(service: ClinicService | None = None) -> FastAPI:
     # ------------------------------------------------- agent (authenticated)
     agent_only = [Depends(require_agent_key)]
 
+    async def guarded(request: Request, target: str, key: str | None, endpoint: str, fn) -> JSONResponse:
+        """Run a write with idempotency (a retry with the same key gets the stored
+        result) and the fault injection used for failure/recovery demos."""
+        st = request.app.state
+        cached = st.idem.get(key)
+        if cached:
+            return JSONResponse(cached[1], status_code=cached[0], headers={"Idempotent-Replay": "true"})
+        mode = st.faults.take(target)
+        if mode == "error":
+            raise HTTPException(503, "simulated outage (fault injection)")
+        if mode == "timeout":
+            await st.faults.sleep()
+            raise HTTPException(504, "simulated timeout (fault injection)")
+        try:
+            result, status = await run_in_threadpool(fn), 200
+        except ClinicError as e:
+            result, status = e.to_dict(), e.status
+        st.idem.put(key, endpoint, status, result)
+        if mode == "timeout_after_commit":
+            await st.faults.sleep()  # committed, but the caller's client has already timed out
+        return JSONResponse(result, status_code=status)
+
     @app.post("/api/appointments", dependencies=agent_only)
-    def book(request: Request, body: BookRequest) -> dict[str, Any]:
-        return svc(request).book(
+    async def book(request: Request, body: BookRequest) -> JSONResponse:
+        s = svc(request)
+        return await guarded(request, "book", body.idempotency_key, "book", lambda: s.book(
             body.doctor_id, body.date, body.time, body.patient_name, body.phone, body.reason, body.channel, body.call_id
-        )
+        ))
 
     @app.post("/api/appointments/lookup", dependencies=agent_only)
     def lookup(request: Request, body: LookupRequest) -> dict[str, Any]:
-        found = svc(request).find_appointments(body.phone)
+        # Phone AND name must match: a phone number alone never reveals bookings.
+        found = svc(request).verify_identity(body.phone, body.patient_name)
         return {"appointments": found, "count": len(found)}
 
+    @app.post("/api/identity/verify", dependencies=agent_only)
+    async def verify_identity(request: Request, body: VerifyRequest) -> dict[str, Any]:
+        mode = request.app.state.faults.take("verify")
+        if mode == "error":
+            raise HTTPException(503, "simulated outage (fault injection)")
+        if mode in {"timeout", "timeout_after_commit"}:
+            await request.app.state.faults.sleep()
+        found = svc(request).verify_identity(body.phone, body.patient_name)
+        return {"verified": True, "appointments": found}
+
+    @app.get("/api/appointments/{ref}/status", dependencies=agent_only)
+    def appointment_status(request: Request, ref: str, phone: str = Query(min_length=7, max_length=25)) -> dict[str, Any]:
+        return svc(request).appointment_status(ref, phone)
+
     @app.post("/api/appointments/{ref}/reschedule", dependencies=agent_only)
-    def reschedule(request: Request, ref: str, body: RescheduleRequest) -> dict[str, Any]:
-        return svc(request).reschedule(ref, body.phone, body.new_date, body.new_time, body.new_doctor_id, body.call_id)
+    async def reschedule(request: Request, ref: str, body: RescheduleRequest) -> JSONResponse:
+        s = svc(request)
+        return await guarded(request, "reschedule", body.idempotency_key, "reschedule", lambda: s.reschedule(
+            ref, body.phone, body.new_date, body.new_time, body.new_doctor_id, body.call_id, body.patient_name
+        ))
 
     @app.post("/api/appointments/{ref}/cancel", dependencies=agent_only)
-    def cancel(request: Request, ref: str, body: CancelRequest) -> dict[str, Any]:
-        return svc(request).cancel(ref, body.phone, body.reason, body.call_id)
+    async def cancel(request: Request, ref: str, body: CancelRequest) -> JSONResponse:
+        s = svc(request)
+        return await guarded(request, "cancel", body.idempotency_key, "cancel", lambda: s.cancel(
+            ref, body.phone, body.reason, body.call_id, body.patient_name
+        ))
+
+    # ---- human handoff
+    @app.get("/api/staff", dependencies=agent_only)
+    def staff_status(request: Request) -> dict[str, Any]:
+        return request.app.state.handoffs.staff_status()
+
+    @app.post("/api/handoffs", dependencies=agent_only)
+    def create_handoff(request: Request, body: HandoffRequest) -> dict[str, Any]:
+        return request.app.state.handoffs.create(body.call_id, body.reason, body.summary, body.phone, body.status)
+
+    @app.post("/api/handoffs/{ticket}", dependencies=agent_only)
+    def update_handoff(request: Request, ticket: str, body: HandoffUpdate) -> dict[str, Any]:
+        return request.app.state.handoffs.update_status(ticket, body.status)
+
+    # ---- knowledge-base gaps (questions the KB couldn't answer)
+    @app.post("/api/kb/gaps", dependencies=agent_only)
+    def log_gap(request: Request, body: GapRequest) -> dict[str, str]:
+        request.app.state.gaps.log(body.query, body.best_score, body.call_id)
+        return {"status": "ok"}
+
+    # ---- fault injection (demo / tests)
+    @app.post("/api/admin/faults", dependencies=agent_only)
+    def set_fault(request: Request, body: FaultRequest) -> dict[str, Any]:
+        try:
+            return request.app.state.faults.set(body.target, body.mode, body.count)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.delete("/api/admin/faults", dependencies=agent_only)
+    def clear_faults(request: Request) -> dict[str, Any]:
+        request.app.state.faults.clear()
+        return {}
 
     @app.post("/api/calls/{call_id}/start", dependencies=agent_only)
     def call_start(request: Request, call_id: str, body: CallStart) -> dict[str, str]:
@@ -235,6 +372,65 @@ def create_app(service: ClinicService | None = None) -> FastAPI:
     @app.get("/api/dashboard/calls/{call_id}", dependencies=dash)
     def call_detail(request: Request, call_id: str) -> dict[str, Any]:
         return svc(request).get_call(call_id)
+
+    @app.get("/api/dashboard/handoffs", dependencies=dash)
+    def handoffs(request: Request) -> dict[str, Any]:
+        st = request.app.state
+        return {"staff": st.handoffs.staff_status(), "handoffs": st.handoffs.list()}
+
+    @app.post("/api/dashboard/staff", dependencies=dash)
+    def set_staff(request: Request, body: StaffRequest) -> dict[str, Any]:
+        st = request.app.state
+        st.settings.set("staff_online", "true" if body.online else "false")
+        return st.handoffs.staff_status()
+
+    @app.post("/api/dashboard/handoffs/{ticket}/resolve", dependencies=dash)
+    def resolve_handoff(request: Request, ticket: str) -> dict[str, Any]:
+        return request.app.state.handoffs.update_status(ticket, "resolved")
+
+    # ---- self-improving loop (every change needs a named human approval)
+    def loop_call(fn, *args):
+        try:
+            return fn(*args)
+        except ImprovementError as e:
+            raise HTTPException(400, str(e)) from e
+
+    @app.get("/api/improve", dependencies=dash)
+    def improve_overview(request: Request) -> dict[str, Any]:
+        loop: ImprovementLoop = request.app.state.loop
+        return {
+            "themes": loop.analyze(),
+            "improvements": loop.list(),
+            "versions": loop.versions(),
+            "current_version": loop.current_version(),
+            "gaps": request.app.state.gaps.list(50),
+        }
+
+    @app.post("/api/improve/propose", dependencies=dash)
+    def improve_propose(request: Request) -> list[dict[str, Any]]:
+        return request.app.state.loop.propose_all()
+
+    @app.post("/api/improve/{imp_id}/draft", dependencies=dash)
+    def improve_draft(request: Request, imp_id: int, body: DraftUpdate) -> dict[str, Any]:
+        return loop_call(request.app.state.loop.update_draft, imp_id, body.answer, body.title)
+
+    @app.post("/api/improve/{imp_id}/validate", dependencies=dash)
+    def improve_validate(request: Request, imp_id: int) -> dict[str, Any]:
+        return loop_call(request.app.state.loop.validate, imp_id)
+
+    @app.post("/api/improve/{imp_id}/approve", dependencies=dash)
+    def improve_approve(request: Request, imp_id: int, body: Decision) -> dict[str, Any]:
+        return loop_call(request.app.state.loop.approve, imp_id, body.approver)
+
+    @app.post("/api/improve/{imp_id}/reject", dependencies=dash)
+    def improve_reject(request: Request, imp_id: int, body: Decision) -> dict[str, Any]:
+        return loop_call(request.app.state.loop.reject, imp_id, body.approver)
+
+    @app.post("/api/improve/rollback/{version}", dependencies=dash)
+    def improve_rollback(request: Request, version: int, body: Decision) -> dict[str, Any]:
+        return loop_call(request.app.state.loop.rollback, version, body.approver)
+
+    app.mount("/mcp", mcp_app)
 
     return app
 

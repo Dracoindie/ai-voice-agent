@@ -53,6 +53,8 @@ class CallRecorder:
         self.interruptions = 0
         self._pending_user: dict[str, Any] | None = None
         self._usage: Any = None
+        self.kb_prefetch_hits = 0
+        self.router: Any = None  # RouterLLM, when fast/strong routing is on
 
     # ------------------------------------------------------------- events
     def attach(self, session: Any) -> None:
@@ -149,9 +151,13 @@ class CallRecorder:
         return u, cost
 
     def outcome(self) -> str:
+        """booked / rescheduled / cancelled / answered count as resolved; handoff is
+        an escalation (with a summary for staff); abandoned and no_speech are neither."""
         done = [a["action"] for a in self.actions if a["action"] in {"booked", "rescheduled", "cancelled"}]
         if done:
             return done[-1]
+        if any(a["action"] == "handoff" for a in self.actions):
+            return "handoff"
         if any(t["role"] == "user" for t in self.transcript):
             return "answered" if self.turns else "abandoned"
         return "no_speech"
@@ -189,6 +195,8 @@ class CallRecorder:
             "usage": usage_d,
             "cost": cost,
             "models": self.models,
+            "routing": dict(self.router.counts) if self.router is not None else {},
+            "kb_prefetch_hits": self.kb_prefetch_hits,
             "actions": self.actions,
             "turn_metrics": self.turns,
             "transcript": [{**t, "text": self.redactor(t["text"])} for t in self.transcript],

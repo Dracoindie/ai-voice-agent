@@ -30,7 +30,8 @@ from .call_metrics import CallRecorder
 from .clinic_client import ClinicClient
 from .prompts import build_instructions, greeting
 from .providers import build_stack
-from .receptionist import CallState, Receptionist
+from .receptionist import CallState, Receptionist, route_from_ctx
+from .routing import RouterLLM
 
 log = logging.getLogger("voice_agent")
 
@@ -89,7 +90,50 @@ def _local_clinic_config(path: str) -> tuple[dict[str, Any], list[dict[str, Any]
         {**d, "schedule": "; ".join(f"{day} {', '.join(r)}" for day, r in d.get("hours", {}).items())}
         for d in cfg.get("doctors", [])
     ]
-    return {"clinic": cfg.get("clinic", {}), "faqs": cfg.get("faqs", [])}, doctors
+    return {"clinic": cfg.get("clinic", {})}, doctors
+
+
+async def _mcp_toolset(s) -> Any | None:
+    """Knowledge-base and read-only doctor tools from the clinic MCP server. Returns
+    None (the agent then uses its built-in tools) if the server can't be reached."""
+    if not s.use_mcp:
+        return None
+    try:
+        from livekit.agents.llm.mcp import MCPServerHTTP, MCPToolset
+
+        toolset = MCPToolset(
+            id="clinic_mcp",
+            mcp_server=MCPServerHTTP(
+                url=f"{s.api_base_url}/mcp/",
+                transport_type="streamable_http",
+                allowed_tools=["search_knowledge_base", "get_doctor"],
+                headers={"X-Agent-Key": s.agent_api_key},
+                timeout=5,
+                client_session_timeout_seconds=5,
+            ),
+        )
+        await asyncio.wait_for(toolset.setup(), timeout=5)
+        log.info("loaded %d tools from the clinic MCP server", len(toolset.tools))
+        return toolset
+    except Exception as e:
+        log.warning("MCP server unavailable (%s); using built-in knowledge-base tool", type(e).__name__)
+        return None
+
+
+def _sip_transfer(ctx: JobContext, participant: rtc.RemoteParticipant):
+    async def transfer(number: str) -> None:
+        from livekit import api
+
+        await ctx.api.sip.transfer_sip_participant(
+            api.TransferSIPParticipantRequest(
+                room_name=ctx.room.name,
+                participant_identity=participant.identity,
+                transfer_to=number if number.startswith(("tel:", "sip:")) else f"tel:{number}",
+                play_dialtone=False,
+            )
+        )
+
+    return transfer
 
 
 @server.rtc_session(agent_name=get_settings().agent_name)
@@ -101,6 +145,7 @@ async def entrypoint(ctx: JobContext) -> None:
         log.error("missing keys in .env: %s", ", ".join(missing))
 
     console = ctx.is_fake_job()  # `python -m voice_agent console`: local mic, no room participant
+    participant = None
     if console:
         channel, preferred, caller_phone, is_phone = "console", "auto", None, False
         call_id = f"console-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
@@ -130,9 +175,6 @@ async def entrypoint(ctx: JobContext) -> None:
         info, doctors = _local_clinic_config(s.clinic_config_path)
     clinic_cfg = info.get("clinic", {})
 
-    stack = build_stack(s, start_language)
-    recorder = CallRecorder(call_id, channel, redactor, stack.models, multilingual_stt=s.stt_language == "multi")
-    recorder.languages.add(start_language)
     state = CallState(
         call_id=call_id,
         channel=channel,
@@ -140,13 +182,22 @@ async def entrypoint(ctx: JobContext) -> None:
         caller_phone=caller_phone,
         clinic_phone=clinic_cfg.get("phone", ""),
         redactor=redactor,
-        recorder=recorder,
-        set_tts_language=stack.set_language,
+        transfer_fn=_sip_transfer(ctx, participant) if is_phone and participant else None,
+        transfer_number=s.human_transfer_number,
     )
+    # fast/strong routing decides per LLM call from the context it is about to send
+    stack = build_stack(s, start_language, choose=lambda chat_ctx: route_from_ctx(chat_ctx, state))
+    recorder = CallRecorder(call_id, channel, redactor, stack.models, multilingual_stt=s.stt_language == "multi")
+    recorder.languages.add(start_language)
+    if isinstance(stack.llm, RouterLLM):
+        recorder.router = stack.llm
+    state.recorder = recorder
+    state.set_tts_language = stack.set_language
+    mcp_tools = await _mcp_toolset(s)
+    recorder.models["tools"] = "mcp+native" if mcp_tools else "native"
 
     instructions = build_instructions(
         clinic_cfg,
-        info.get("faqs", []),
         doctors,
         datetime.now(ZoneInfo(s.timezone)),
         caller_phone_last4=mask_phone(caller_phone)[-4:] if caller_phone else None,
@@ -220,14 +271,23 @@ async def entrypoint(ctx: JobContext) -> None:
         except Exception:
             log.exception("could not store call summary")
         finally:
+            if mcp_tools:
+                try:
+                    await mcp_tools.aclose()
+                except Exception:
+                    pass
             await clinic.aclose()
 
     ctx.add_shutdown_callback(_report)
 
+    tools: list[Any] = [EndCallTool(ignore_on_enter=True, end_instructions="Say a short, warm goodbye.")]
+    if mcp_tools:
+        tools.append(mcp_tools)
     agent = Receptionist(
         instructions=instructions,
         clinic=clinic,
-        tools=[EndCallTool(ignore_on_enter=True, end_instructions="Say a short, warm goodbye.")],
+        tools=tools,
+        native_kb_tool=mcp_tools is None,
     )
 
     await session.start(

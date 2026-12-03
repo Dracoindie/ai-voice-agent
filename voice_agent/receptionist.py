@@ -1,24 +1,44 @@
-"""The receptionist agent and the tools the LLM can call."""
+"""The receptionist agent and the tools the LLM can call.
+
+Guardrails that don't depend on the LLM behaving:
+- existing bookings are only shown or changed after verify_caller (phone AND name)
+- a booking reference must belong to the verified caller
+- every write needs caller_confirmed=true and carries an idempotency key
+- a write is reported as done only after reading it back from the database
+"""
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
 import re
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 from livekit.agents import Agent, ModelSettings, RunContext, ToolError, function_tool
+from livekit.agents import llm as lk_llm
 
+from shared.kb import get_kb
 from shared.pii import Redactor
 
 from .call_metrics import CallRecorder
 from .clinic_client import ClinicAPIError, ClinicClient, ClinicUnavailable
+from .routing import route_for
 
 log = logging.getLogger("voice_agent.receptionist")
 
 _DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 _LATIN = re.compile(r"[A-Za-z]")
+KB_MARKER = "[Approved knowledge base]"
+MAX_VERIFY_ATTEMPTS = 3
+
+NOT_CONFIRMED = (
+    "NOT CONFIRMED: the booking system did not confirm this change, so do NOT tell the caller it is done. "
+    "Say you couldn't confirm it right now, offer to try once more, or offer a callback from the front desk "
+    "(transfer_to_human)."
+)
 
 
 @dataclass
@@ -31,6 +51,20 @@ class CallState:
     redactor: Redactor = field(default_factory=Redactor)
     recorder: CallRecorder | None = None
     set_tts_language: Any = None  # callable(language) provided by the worker
+    # identity: set by verify_caller once phone AND name match a booking
+    verified: dict[str, Any] | None = None
+    verify_failures: int = 0
+    in_flow: bool = False  # in a booking / verification flow (routes turns to the strong model)
+    write_seq: int = 0
+    # phone calls: async callable(number) doing a SIP transfer, and where to transfer
+    transfer_fn: Callable[[str], Awaitable[None]] | None = None
+    transfer_number: str = ""
+    handoff: dict[str, Any] | None = None
+
+    def idem_key(self, action: str, *parts: Any) -> str:
+        """Same key for a retry of the same write; a new key after a confirmed write."""
+        digest = hashlib.sha256("|".join(str(p) for p in parts).encode()).hexdigest()[:12]
+        return f"{self.call_id}:{action}:{self.write_seq}:{digest}"[:120]
 
 
 def detect_language(text: str) -> str | None:
@@ -42,10 +76,51 @@ def detect_language(text: str) -> str | None:
     return "hi" if deva >= latin else "en"
 
 
+def _clean_ref(ref: str) -> str:
+    return "".join(ch for ch in (ref or "").upper() if ch.isalnum())
+
+
+def route_from_ctx(chat_ctx: lk_llm.ChatContext, state: CallState) -> str:
+    """Routing decision from the context the LLM is about to see: the caller's last
+    message and whether knowledge-base passages were injected for it."""
+    last_user, kb_after = "", False
+    for item in chat_ctx.items:
+        if getattr(item, "type", "") != "message":
+            continue
+        if item.role == "user":
+            last_user, kb_after = item.text_content or "", False
+        elif item.role == "system" and (item.text_content or "").startswith(KB_MARKER):
+            kb_after = True
+    return route_for(last_user, kb_after, state.in_flow or state.verified is not None)
+
+
 class Receptionist(Agent):
-    def __init__(self, instructions: str, clinic: ClinicClient, tools: list | None = None) -> None:
-        super().__init__(instructions=instructions, tools=tools or [])
+    def __init__(
+        self,
+        instructions: str,
+        clinic: ClinicClient,
+        tools: list | None = None,
+        native_kb_tool: bool = True,
+        prefetch_kb: bool = True,
+    ) -> None:
+        extra = list(tools or [])
+        if native_kb_tool:
+            # Used when the MCP server isn't connected (otherwise MCP provides it).
+            extra.append(function_tool(
+                self._search_knowledge_base,
+                name="search_knowledge_base",
+                description=(
+                    "Search the clinic's approved knowledge base (hours, fees, payment, policies, services, "
+                    "doctors). Use it for any clinic question not already answered by knowledge base passages "
+                    "in the conversation. If found is false, the clinic hasn't approved an answer: say you don't "
+                    "have that information and offer a callback from the front desk.\n\n"
+                    "Args:\n    question: The caller's question, in English or Hindi."
+                ),
+            ))
+        super().__init__(instructions=instructions, tools=extra)
         self.clinic = clinic
+        self.prefetch_kb = prefetch_kb
+        self._kb_counted: set[str] = set()
 
     # --------------------------------------------------------- language
     def _switch_language(self, state: CallState, language: str) -> None:
@@ -87,6 +162,59 @@ class Receptionist(Agent):
         async for frame in Agent.default.tts_node(self, replay(), model_settings):
             yield frame
 
+    # ------------------------------------------------- knowledge retrieval
+    def _kb_context(self, chat_ctx: lk_llm.ChatContext) -> str | None:
+        """Approved passages for the caller's latest message, or None."""
+        last = None
+        for item in chat_ctx.items:
+            if getattr(item, "type", "") == "message" and item.role == "user":
+                last = item
+        text = ((last.text_content if last else "") or "").strip()
+        if len(text) < 4:
+            return None
+        try:
+            res = get_kb().answer(text)
+        except Exception:  # pragma: no cover - never break a turn over retrieval
+            log.exception("knowledge base lookup failed")
+            return None
+        if not res["found"]:
+            return None
+        state: CallState = self.session.userdata
+        if state.recorder and last.id not in self._kb_counted:
+            self._kb_counted.add(last.id)
+            state.recorder.kb_prefetch_hits += 1
+        passages = "\n".join(f"- {r['title']}: {r['text']}" for r in res["results"][:2])
+        return f"{KB_MARKER} Passages that may answer the caller's last message. Use only these facts for clinic information:\n{passages}"
+
+    async def llm_node(self, chat_ctx: lk_llm.ChatContext, tools: list, model_settings: ModelSettings):
+        """Retrieve approved passages for the caller's message before every LLM call
+        (including preemptive generation). A clinic question is then answered in one
+        LLM pass with no tool round trip, by the fast model when nothing else is going on."""
+        if self.prefetch_kb:
+            kb = self._kb_context(chat_ctx)
+            if kb:
+                chat_ctx = chat_ctx.copy()
+                chat_ctx.add_message(role="system", content=kb)
+        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+            yield chunk
+
+    async def _search_knowledge_base(self, context: RunContext[CallState], question: str) -> dict[str, Any]:
+        state = context.userdata
+        res = get_kb().answer(question)
+        if not res["found"]:
+            if state.recorder:
+                state.recorder.record_action("kb_gap")
+            try:
+                await self.clinic.log_gap(state.redactor(question), res["best_score"], state.call_id)
+            except Exception:
+                log.warning("could not log knowledge-base gap")
+            return {
+                "found": False,
+                "instruction": "This is not in the approved knowledge base. Do not guess. Say you don't have that "
+                "information and offer a callback from the front desk.",
+            }
+        return {"found": True, "passages": [{"title": r["title"], "text": r["text"]} for r in res["results"][:3]]}
+
     # ------------------------------------------------------------ helpers
     def _phone(self, state: CallState, phone: str | None) -> str:
         phone = (phone or "").strip()
@@ -105,9 +233,56 @@ class Receptionist(Agent):
         except ClinicUnavailable as e:
             log.error("clinic API unavailable: %s", e)
             raise ToolError(
-                "The booking system is not responding. Apologise, and ask the caller to try again in a few minutes "
-                f"or call the clinic directly at {state.clinic_phone}."
+                "The booking system is not responding, so nothing was checked or changed. Apologise, and offer to "
+                f"try again in a minute, a callback from the front desk, or the clinic number {state.clinic_phone}."
             ) from e
+
+    async def _write(self, state: CallState, coro):
+        """Run a booking write. A definite refusal (slot taken, ...) is passed to the
+        LLM; anything uncertain is reported as NOT confirmed."""
+        try:
+            return await coro
+        except ClinicAPIError as e:
+            raise ToolError(e.for_llm()) from e
+        except ClinicUnavailable as e:
+            log.error("write not confirmed, clinic API unavailable: %s", e)
+            if state.recorder:
+                state.recorder.record_action("write_unconfirmed")
+            raise ToolError(NOT_CONFIRMED) from e
+
+    async def _read_back(self, state: CallState, ref: str, phone: str, check: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+        try:
+            row = await self.clinic.status(ref, phone)
+        except (ClinicAPIError, ClinicUnavailable) as e:
+            log.error("read-back failed for a write: %s", type(e).__name__)
+            raise ToolError(NOT_CONFIRMED) from e
+        if not check(row):
+            if state.recorder:
+                state.recorder.record_action("write_unconfirmed")
+            raise ToolError(NOT_CONFIRMED)
+        return row
+
+    def _require_verified(self, state: CallState, reference: str) -> str:
+        if not state.verified:
+            raise ToolError(
+                "The caller is not verified. Ask for the phone number used for the booking and the patient's full "
+                "name, then call verify_caller. Do not share or change anything before that."
+            )
+        ref = _clean_ref(reference)
+        if ref not in state.verified["refs"]:
+            raise ToolError(
+                "That reference is not one of the verified caller's appointments. Only discuss and change the "
+                "caller's own bookings, as listed by verify_caller."
+            )
+        return ref
+
+    @staticmethod
+    def _require_confirmed(caller_confirmed: bool, what: str) -> None:
+        if not caller_confirmed:
+            raise ToolError(
+                f"Nothing changed yet. Read back the {what} in one short sentence and ask the caller to confirm. "
+                "Call again with caller_confirmed true only after they clearly say yes."
+            )
 
     # -------------------------------------------------------------- tools
     @function_tool()
@@ -126,6 +301,7 @@ class Receptionist(Agent):
             time_of_day: One of morning, afternoon or evening. Leave empty for any time.
         """
         state = context.userdata
+        state.in_flow = True
         res = await self._call(state, self.clinic.availability(doctor_or_specialty, date, time_of_day))
         results = [
             {
@@ -149,33 +325,40 @@ class Receptionist(Agent):
         date: str,
         time: str,
         patient_name: str,
+        caller_confirmed: bool,
         phone: str | None = None,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        """Book an appointment. Only call after the caller has confirmed the doctor, day, time and their name.
+        """Book a new appointment.
 
         Args:
             doctor_id: Doctor id, e.g. dr-ananya-rao.
             date: Appointment date as YYYY-MM-DD (from check_availability).
             time: Appointment time as HH:MM in 24 hour format (from check_availability).
             patient_name: Patient's full name.
+            caller_confirmed: True only after you read back doctor, day, time and name and the caller said yes.
             phone: Patient's 10 digit mobile number. Leave empty only if the caller agreed to use the number they are calling from.
             reason: Short reason for the visit, if the caller mentioned one.
         """
         state = context.userdata
+        state.in_flow = True
         state.redactor.add(patient_name)
-        res = await self._call(
-            state,
-            self.clinic.book(
-                doctor_id=doctor_id, date=date, time=time, patient_name=patient_name,
-                phone=self._phone(state, phone), reason=reason or "",
-                channel="phone" if state.channel == "phone" else "web", call_id=state.call_id,
-            ),
-        )
+        phone_n = self._phone(state, phone)
+        self._require_confirmed(caller_confirmed, "doctor, day, time and patient name")
+        key = state.idem_key("book", doctor_id, date, time, phone_n, patient_name.lower())
+        res = await self._write(state, self.clinic.book(
+            doctor_id=doctor_id, date=date, time=time, patient_name=patient_name, phone=phone_n,
+            reason=reason or "", channel="phone" if state.channel == "phone" else "web",
+            call_id=state.call_id, idempotency_key=key,
+        ))
+        await self._read_back(state, res["ref"], phone_n, lambda r: r.get("status") == "booked")
+        state.write_seq += 1
+        state.in_flow = False
         if state.recorder:
             state.recorder.record_action("booked", ref=res["ref"], doctor=res["doctor_id"], date=res["date"], time=res["time"])
         return {
             "status": "booked",
+            "confirmed_by_database": True,
             "reference": res["ref"],
             "reference_spelled": " ".join(res["ref"]),
             "doctor": res["doctor_name"],
@@ -184,31 +367,54 @@ class Receptionist(Agent):
         }
 
     @function_tool()
-    async def find_appointments(self, context: RunContext[CallState], phone: str | None = None) -> dict[str, Any]:
-        """Look up the caller's upcoming appointments by the phone number used when booking.
+    async def verify_caller(
+        self, context: RunContext[CallState], patient_name: str, phone: str | None = None
+    ) -> dict[str, Any]:
+        """Verify the caller before discussing, rescheduling or cancelling an existing booking.
+        Returns their upcoming appointments only if the phone number AND patient name match.
 
         Args:
-            phone: The 10 digit mobile number the appointment was booked with. Leave empty only if the caller agreed to use the number they are calling from.
+            patient_name: The patient's full name as given when booking.
+            phone: The 10 digit mobile number used for the booking. Leave empty only if the caller agreed to use the number they are calling from.
         """
         state = context.userdata
-        res = await self._call(state, self.clinic.find(self._phone(state, phone)))
+        state.in_flow = True
+        if state.verify_failures >= MAX_VERIFY_ATTEMPTS:
+            raise ToolError(
+                "Too many failed verification attempts. Do not try again. Explain you can't access the booking "
+                "on this call and offer a callback from the front desk (transfer_to_human)."
+            )
+        phone_n = self._phone(state, phone)
+        state.redactor.add(patient_name)
+        try:
+            res = await self.clinic.verify(phone_n, patient_name)
+        except ClinicAPIError as e:
+            if e.code == "identity_not_verified":
+                state.verify_failures += 1
+                left = MAX_VERIFY_ATTEMPTS - state.verify_failures
+                if state.recorder:
+                    state.recorder.record_action("verify_failed")
+                raise ToolError(
+                    "Could not verify: the phone number and name must both match an upcoming booking. "
+                    "Do not say which one was wrong and do not share any booking details. "
+                    + (f"Ask the caller to check both ({left} attempt(s) left)." if left > 0
+                       else "No attempts left: offer a callback from the front desk.")
+                ) from e
+            raise ToolError(e.for_llm()) from e
+        except ClinicUnavailable as e:
+            raise ToolError(
+                "The booking system is not responding, so the caller can't be verified right now. Offer to try "
+                "again in a minute or a callback from the front desk."
+            ) from e
         appts = [
-            {
-                "reference": a["ref"],
-                "doctor": a["doctor_name"],
-                "doctor_id": a["doctor_id"],
-                "when": a["when"],
-                "date": a["date"],
-                "time": a["time"],
-                "patient_first_name": a["patient_first_name"],
-            }
+            {"reference": a["ref"], "doctor": a["doctor_name"], "doctor_id": a["doctor_id"],
+             "when": a["when"], "date": a["date"], "time": a["time"]}
             for a in res.get("appointments", [])
         ]
-        for a in appts:
-            state.redactor.add(a["patient_first_name"])
-        if not appts:
-            return {"appointments": [], "note": "No upcoming appointments for this number. Check the number with the caller."}
-        return {"appointments": appts}
+        state.verified = {"phone": phone_n, "name": patient_name, "refs": {a["reference"] for a in appts}}
+        if state.recorder:
+            state.recorder.record_action("verified")
+        return {"verified": True, "appointments": appts}
 
     @function_tool()
     async def reschedule_appointment(
@@ -217,50 +423,163 @@ class Receptionist(Agent):
         reference: str,
         new_date: str,
         new_time: str,
-        phone: str | None = None,
+        caller_confirmed: bool,
         new_doctor_id: str | None = None,
     ) -> dict[str, Any]:
-        """Move an existing appointment to a new free slot. Call only after the caller confirmed the new time.
+        """Move one of the verified caller's appointments to a new free slot.
 
         Args:
-            reference: Booking reference from find_appointments.
+            reference: Booking reference from verify_caller.
             new_date: New date as YYYY-MM-DD.
             new_time: New time as HH:MM in 24 hour format.
-            phone: The phone number the appointment was booked with.
+            caller_confirmed: True only after you read back the new day and time and the caller said yes.
             new_doctor_id: Only if the caller wants a different doctor.
         """
         state = context.userdata
-        res = await self._call(
-            state,
-            self.clinic.reschedule(
-                reference, phone=self._phone(state, phone), new_date=new_date, new_time=new_time,
-                new_doctor_id=new_doctor_id, call_id=state.call_id,
-            ),
+        ref = self._require_verified(state, reference)
+        self._require_confirmed(caller_confirmed, "new day and time")
+        v = state.verified
+        key = state.idem_key("reschedule", ref, new_date, new_time, new_doctor_id)
+        res = await self._write(state, self.clinic.reschedule(
+            ref, phone=v["phone"], patient_name=v["name"], new_date=new_date, new_time=new_time,
+            new_doctor_id=new_doctor_id, call_id=state.call_id, idempotency_key=key,
+        ))
+        await self._read_back(
+            state, res["ref"], v["phone"],
+            lambda r: r.get("status") == "booked" and r.get("date") == res["date"] and r.get("time") == res["time"],
         )
+        state.write_seq += 1
+        v["refs"].add(res["ref"])
         if state.recorder:
             state.recorder.record_action("rescheduled", ref=res["ref"], date=res["date"], time=res["time"])
-        return {"status": "rescheduled", "reference": res["ref"], "doctor": res["doctor_name"], "when": res["when"]}
+        return {"status": "rescheduled", "confirmed_by_database": True, "reference": res["ref"],
+                "doctor": res["doctor_name"], "when": res["when"]}
 
     @function_tool()
     async def cancel_appointment(
         self,
         context: RunContext[CallState],
         reference: str,
-        phone: str | None = None,
+        caller_confirmed: bool,
         reason: str | None = None,
     ) -> dict[str, Any]:
-        """Cancel an appointment. Call only after the caller clearly confirmed the cancellation.
+        """Cancel one of the verified caller's appointments.
 
         Args:
-            reference: Booking reference from find_appointments.
-            phone: The phone number the appointment was booked with.
+            reference: Booking reference from verify_caller.
+            caller_confirmed: True only after you named the appointment (doctor, day, time) and the caller clearly confirmed the cancellation.
             reason: Reason for cancelling, if given.
         """
         state = context.userdata
-        res = await self._call(
-            state,
-            self.clinic.cancel(reference, phone=self._phone(state, phone), reason=reason or "", call_id=state.call_id),
-        )
+        ref = self._require_verified(state, reference)
+        self._require_confirmed(caller_confirmed, "appointment to cancel (doctor, day and time)")
+        v = state.verified
+        key = state.idem_key("cancel", ref)
+        res = await self._write(state, self.clinic.cancel(
+            ref, phone=v["phone"], patient_name=v["name"], reason=reason or "",
+            call_id=state.call_id, idempotency_key=key,
+        ))
+        await self._read_back(state, ref, v["phone"], lambda r: r.get("status") == "cancelled")
+        state.write_seq += 1
+        v["refs"].discard(ref)
         if state.recorder:
             state.recorder.record_action("cancelled", ref=res["ref"])
-        return {"status": "cancelled", "doctor": res["doctor_name"], "when": res["when"]}
+        return {"status": "cancelled", "confirmed_by_database": True, "doctor": res["doctor_name"], "when": res["when"]}
+
+    @function_tool()
+    async def transfer_to_human(
+        self,
+        context: RunContext[CallState],
+        reason: str,
+        summary: str,
+        callback_phone: str | None = None,
+    ) -> dict[str, Any]:
+        """Hand the call to the front-desk staff: when the caller asks for a person, the request is outside what
+        you can do (billing disputes, medical questions, complaints), the knowledge base has no answer and the
+        caller wants one, or verification or a booking failed repeatedly.
+
+        Args:
+            reason: A few words, e.g. "billing dispute" or "asked for a human".
+            summary: One or two sentences for the staff: who is calling, what they need, and what was already done. No full phone numbers.
+            callback_phone: Number to call back on, if it isn't known yet (ask the caller for it if needed).
+        """
+        state = context.userdata
+        if state.handoff and state.handoff.get("status") in {"transferred", "staff_notified", "callback_requested"}:
+            return {"status": state.handoff["status"], "ticket": state.handoff["ticket"],
+                    "note": "Already handed off on this call. Do not create another request."}
+        phone = None
+        if callback_phone:
+            phone = self._phone(state, callback_phone)
+        elif state.verified:
+            phone = state.verified["phone"]
+        elif state.caller_phone:
+            phone = state.caller_phone
+        try:
+            staff = await self.clinic.staff()
+        except (ClinicAPIError, ClinicUnavailable):
+            staff = {"available": False, "callback_promise": "as soon as possible", "hours": ""}
+
+        live_transfer = staff.get("available") and state.channel == "phone" and state.transfer_fn and state.transfer_number
+        if not live_transfer and not phone:
+            raise ToolError("Ask the caller for a phone number the front desk can call back on, then call this again.")
+        if live_transfer:
+            status = "transferred"
+        elif staff.get("available"):
+            status = "staff_notified"
+        else:
+            status = "callback_requested"
+        clean_summary = state.redactor(summary)
+        try:
+            ticket = await self.clinic.handoff(
+                call_id=state.call_id, reason=reason[:200], summary=clean_summary[:1000] if len(clean_summary) >= 10
+                else f"Caller needs help: {reason}"[:1000], phone=phone, status=status,
+            )
+        except (ClinicAPIError, ClinicUnavailable):
+            raise ToolError(
+                "Could not create the handoff request because the system is not responding. Apologise and give the "
+                f"clinic number {state.clinic_phone} so the caller can reach the front desk directly."
+            ) from None
+        state.handoff = ticket
+        state.in_flow = False
+        if state.recorder:
+            state.recorder.record_action("handoff", ticket=ticket["ticket"], status=status)
+
+        if live_transfer:
+            asyncio.create_task(self._transfer_after_speech(context, ticket["ticket"]))
+            return {"status": "transferring", "ticket": ticket["ticket"],
+                    "instruction": "Tell the caller in one short sentence that you are connecting them to the front "
+                    "desk now and they have the details. Then stop talking."}
+        if status == "staff_notified":
+            return {"status": status, "ticket": ticket["ticket"], "ticket_spelled": " ".join(ticket["ticket"]),
+                    "instruction": "A front-desk colleague has the summary and will call the caller back in a few "
+                    "minutes. Tell the caller that, give the ticket number, and ask if there's anything else."}
+        return {"status": status, "ticket": ticket["ticket"], "ticket_spelled": " ".join(ticket["ticket"]),
+                "instruction": "No staff member is free right now (front desk hours "
+                f"{staff.get('hours', '')}). The front desk will call back {staff.get('callback_promise', 'soon')}. "
+                "Tell the caller that, give the ticket number, and ask if you can help with anything else meanwhile."}
+
+    async def _transfer_after_speech(self, context: RunContext[CallState], ticket: str) -> None:
+        state = context.userdata
+        session = context.session
+        # wait for the "connecting you now" line to finish
+        for _ in range(60):
+            await asyncio.sleep(0.25)
+            if session.agent_state not in ("speaking", "thinking"):
+                break
+        try:
+            await state.transfer_fn(state.transfer_number)  # type: ignore[misc]
+            log.info("call %s transferred to the front desk (ticket %s)", state.call_id, ticket)
+        except Exception as e:
+            log.error("SIP transfer failed: %s", type(e).__name__)
+            try:
+                await self.clinic.update_handoff(ticket, "callback_requested")
+            except Exception:
+                pass
+            if state.handoff:
+                state.handoff["status"] = "callback_requested"
+            if state.recorder:
+                state.recorder.record_action("handoff", ticket=ticket, status="callback_requested")
+            session.generate_reply(
+                instructions="The transfer to the front desk failed. Apologise briefly and say the front desk will "
+                f"call them back soon about ticket {' '.join(ticket)}."
+            )

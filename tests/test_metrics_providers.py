@@ -43,15 +43,20 @@ def test_outcomes():
     assert r.outcome() == "no_speech"
     r.on_item(msg("user", "hello"))
     assert r.outcome() == "abandoned"
+    r.record_action("handoff", ticket="HAAAA", status="callback_requested")
+    assert r.outcome() == "handoff"
+    r.record_action("booked", ref="X")
+    assert r.outcome() == "booked"
 
 
 def test_prompt_and_greeting(service):
-    info = service.faq()
-    p = build_instructions(info["clinic"], info["faqs"], service.list_doctors(), service.now(),
+    info = service.clinic_info()
+    p = build_instructions(info["clinic"], service.list_doctors(), service.now(),
                            caller_phone_last4="3210", preferred_language="hi")
     assert "Wednesday 02 December 2026" in p and "2026-12-03 (tomorrow)" in p
     assert "dr-kavita-iyer" in p and "ending in 3210" in p and "chose Hindi" in p
     assert "112" in p  # emergency guidance
+    assert "verify_caller" in p and "caller_confirmed" in p and "transfer_to_human" in p
     assert greeting(info["clinic"], "hi").startswith("नमस्ते")
     assert "Sunrise Clinic" in greeting(info["clinic"], "en")
 
@@ -75,6 +80,13 @@ def test_provider_stack_builds_with_fallbacks():
     assert [e.provider for e in stack.tts_engines] == ["cartesia", "elevenlabs", "deepgram"]
     stack.set_language("hi")  # must not raise
     assert stack.tts_engines[0].engine._opts.language == "hi"
+
+    from voice_agent.routing import RouterLLM
+
+    routed = build_stack(s, "en", choose=lambda ctx: "fast")
+    assert isinstance(routed.llm, RouterLLM) and routed.models["llm_fast"] == "groq/llama-3.1-8b-instant"
+    assert isinstance(build_stack(_settings(deepgram_api_key="dg", groq_api_key="gq", cartesia_api_key="ca",
+                                            llm_routing="off"), "en", choose=lambda ctx: "fast").llm, llm.FallbackAdapter)
 
 
 def test_single_tts_and_single_llm():
