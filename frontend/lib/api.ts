@@ -34,6 +34,26 @@ export async function apiGet<T>(path: string): Promise<T> {
   return res.json();
 }
 
+export async function apiSend<T>(path: string, body?: unknown, method = "POST"): Promise<T> {
+  const token = getDashboardToken();
+  const res = await fetch(`${API_URL}${path}`, {
+    method,
+    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let detail = `Request failed (${res.status}).`;
+    try {
+      const b = await res.json();
+      if (typeof b?.detail === "string") detail = b.detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return res.json();
+}
+
 export type SessionDetails = {
   server_url: string;
   participant_token: string;
@@ -70,6 +90,64 @@ export type Stats = {
   avg_cost_usd: number | null;
   avg_cost_per_minute_usd: number | null;
   total_cost_usd: number;
+  calls_resolved: number;
+  calls_escalated: number;
+  cost_per_resolved_call_usd: number | null;
+  handoffs: { total: number; with_context: number; success_rate: number | null };
+  kb_gaps: number;
+};
+
+export type StaffStatus = {
+  online_toggle: boolean;
+  in_hours: boolean;
+  available: boolean;
+  hours: string;
+  callback_promise: string;
+};
+
+export type Handoff = {
+  ticket: string;
+  call_id: string | null;
+  reason: string;
+  summary: string;
+  phone: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Check = { check: string; passed: boolean; detail: string };
+
+export type Improvement = {
+  id: number;
+  theme: string;
+  status: "proposed" | "validated" | "failed_validation" | "approved" | "rejected" | "rolled_back";
+  proposal: {
+    theme: string;
+    count: number;
+    sources: Record<string, number>;
+    examples: string[];
+    recommendation: string;
+    draft: { doc_id: string; file: string; title: string; answer: string };
+    regression_test: { queries: string[]; expect_doc: string };
+  };
+  validation: { passed?: boolean; checks?: Check[]; at?: string };
+  kb_version: number | null;
+  decided_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type Theme = { theme: string; key: string; count: number; sources: Record<string, number>; examples: string[] };
+
+export type KbVersion = { version: number; reason: string; improvement_id: number | null; at: string; files: string[] };
+
+export type ImproveOverview = {
+  themes: Theme[];
+  improvements: Improvement[];
+  versions: KbVersion[];
+  current_version: number;
+  gaps: { id: number; call_id: string | null; query: string; best_score: number; at: string }[];
 };
 
 export type Appointment = {
@@ -121,6 +199,8 @@ export type CallRow = {
   tool_calls: number;
   errors: number;
   models: Record<string, string>;
+  routing?: Record<string, number>;
+  kb_prefetch_hits?: number;
 };
 
 export type CallDetail = CallRow & {

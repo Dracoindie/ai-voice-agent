@@ -54,8 +54,10 @@ def _similarity(toks: set[str], cluster: dict[str, Any]) -> float:
     words) with the question that started it, so short paraphrases group."""
     seed = cluster["_seed"]
     shared = len(toks & seed)
-    overlap = shared / min(len(toks), len(seed)) if shared >= 2 else 0.0
-    return max(_jaccard(toks, cluster["_tokens"]), overlap * 0.6)
+    shortest = min(len(toks), len(seed))
+    # two shared words, or one shared word between two very short questions ("MRI scans" / "is MRI available")
+    overlap = shared / shortest if shared >= 2 or (shared == 1 and shortest <= 2) else 0.0
+    return max(_jaccard(toks, cluster["_tokens"]), overlap * 0.7)
 
 
 class ImprovementError(Exception):

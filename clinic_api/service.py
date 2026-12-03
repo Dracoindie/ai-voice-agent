@@ -641,6 +641,8 @@ class ClinicService:
             "tool_calls": summary.get("tool_calls", 0),
             "errors": summary.get("errors", 0),
             "models": summary.get("models", {}),
+            "routing": summary.get("routing", {}),
+            "kb_prefetch_hits": summary.get("kb_prefetch_hits", 0),
         }
         if full:
             view["transcript"] = summary.get("transcript", [])

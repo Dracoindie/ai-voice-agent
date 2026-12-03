@@ -7,10 +7,13 @@ import LatencyChart from "@/components/LatencyChart";
 import {
   ApiError,
   apiGet,
+  apiSend,
   setDashboardToken,
   type Appointment,
   type CallDetail,
   type CallRow,
+  type Handoff,
+  type StaffStatus,
   type Stats,
 } from "@/lib/api";
 
@@ -40,17 +43,22 @@ function Dashboard() {
   const [needsToken, setNeedsToken] = useState(false);
   const [tokenInput, setTokenInput] = useState("");
   const [updated, setUpdated] = useState<Date | null>(null);
+  const [staff, setStaff] = useState<StaffStatus | null>(null);
+  const [handoffs, setHandoffs] = useState<Handoff[]>([]);
 
   const load = useCallback(async () => {
     try {
-      const [s, a, c] = await Promise.all([
+      const [s, a, c, h] = await Promise.all([
         apiGet<Stats>("/api/dashboard/stats"),
         apiGet<Appointment[]>("/api/dashboard/appointments"),
         apiGet<CallRow[]>("/api/dashboard/calls"),
+        apiGet<{ staff: StaffStatus; handoffs: Handoff[] }>("/api/dashboard/handoffs"),
       ]);
       setStats(s);
       setAppts(a);
       setCalls(c);
+      setStaff(h.staff);
+      setHandoffs(h.handoffs);
       setError(null);
       setNeedsToken(false);
       setUpdated(new Date());
@@ -108,7 +116,13 @@ function Dashboard() {
       {error && <p className="error">{error}</p>}
 
       <div className="kpis">
-        <Kpi label="Calls handled" value={String(stats?.calls_completed ?? "–")} sub={`${stats?.calls_active ?? 0} live now`} />
+        <Kpi
+          label="Cost per resolved call"
+          value={fmtUsd(stats?.cost_per_resolved_call_usd)}
+          sub={`${stats?.calls_resolved ?? 0} resolved · avg ${fmtUsd(stats?.avg_cost_usd)} per call`}
+          highlight
+        />
+        <Kpi label="Calls handled" value={String(stats?.calls_completed ?? "–")} sub={`${stats?.calls_active ?? 0} live now · ${stats?.calls_escalated ?? 0} handed to staff`} />
         <Kpi label="Task completion" value={fmtPct(stats?.task_completion_rate)} sub="calls that booked, changed or answered" />
         <Kpi
           label="Response latency (p50)"
@@ -116,9 +130,9 @@ function Dashboard() {
           sub={`p95 ${fmtMs(stats?.latency_ms.p95)} · ${stats?.latency_ms.samples ?? 0} turns`}
         />
         <Kpi
-          label="Cost per call"
-          value={fmtUsd(stats?.avg_cost_usd)}
-          sub={`${fmtUsd(stats?.avg_cost_per_minute_usd)} per minute`}
+          label="Handoffs with context"
+          value={fmtPct(stats?.handoffs?.success_rate)}
+          sub={`${stats?.handoffs?.total ?? 0} handoffs · ${stats?.kb_gaps ?? 0} unanswered questions`}
         />
         <Kpi
           label="Upcoming bookings"
@@ -126,6 +140,8 @@ function Dashboard() {
           sub={`by voice: ${actions.booked ?? 0} booked · ${actions.rescheduled ?? 0} moved · ${actions.cancelled ?? 0} cancelled`}
         />
       </div>
+
+      <HandoffsPanel staff={staff} handoffs={handoffs} onChange={load} />
 
       <section className="card">
         <h2>Calls</h2>
@@ -221,9 +237,90 @@ function Dashboard() {
   );
 }
 
-function Kpi({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function HandoffsPanel({ staff, handoffs, onChange }: { staff: StaffStatus | null; handoffs: Handoff[]; onChange: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const open = handoffs.filter((h) => h.status !== "resolved");
+  const toggle = async () => {
+    if (!staff) return;
+    setBusy(true);
+    try {
+      await apiSend("/api/dashboard/staff", { online: !staff.online_toggle });
+      onChange();
+    } finally {
+      setBusy(false);
+    }
+  };
+  const resolve = async (ticket: string) => {
+    await apiSend(`/api/dashboard/handoffs/${ticket}/resolve`);
+    onChange();
+  };
   return (
-    <div className="card kpi">
+    <section className="card">
+      <div className="dash-head">
+        <h2>Front desk handoffs</h2>
+        {staff && (
+          <div className="row center-y">
+            <span className="small muted">
+              {staff.available
+                ? "Staff available: phone calls transfer live"
+                : staff.online_toggle
+                  ? `Outside front-desk hours (${staff.hours}): callbacks ${staff.callback_promise}`
+                  : `Staff offline: callbacks ${staff.callback_promise}`}
+            </span>
+            <button className={`btn ${staff.online_toggle ? "" : "primary"}`} onClick={toggle} disabled={busy}>
+              {staff.online_toggle ? "Set staff offline" : "Set staff online"}
+            </button>
+          </div>
+        )}
+      </div>
+      {handoffs.length === 0 ? (
+        <p className="muted">No handoffs yet. Ask the agent for a person during a call.</p>
+      ) : (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Ticket</th>
+                <th>Reason</th>
+                <th>Summary for staff</th>
+                <th>Callback</th>
+                <th>Status</th>
+                <th>Created</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {handoffs.map((h) => (
+                <tr key={h.ticket}>
+                  <td className="mono">{h.ticket}</td>
+                  <td>{h.reason}</td>
+                  <td className="summary-cell">{h.summary}</td>
+                  <td className="mono">{h.phone || "–"}</td>
+                  <td>
+                    <span className={`pill ${h.status}`}>{h.status.replace(/_/g, " ")}</span>
+                  </td>
+                  <td>{fmtTime(h.created_at)}</td>
+                  <td>
+                    {h.status !== "resolved" && (
+                      <button className="btn small-btn" onClick={() => resolve(h.ticket)}>
+                        Mark done
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {open.length > 0 && <p className="muted small">{open.length} open. Phone numbers are masked; staff see the full number in the clinic system.</p>}
+    </section>
+  );
+}
+
+function Kpi({ label, value, sub, highlight }: { label: string; value: string; sub?: string; highlight?: boolean }) {
+  return (
+    <div className={`card kpi${highlight ? " kpi-highlight" : ""}`}>
       <div className="kpi-label">{label}</div>
       <div className="kpi-value">{value}</div>
       {sub && <div className="kpi-sub">{sub}</div>}
@@ -274,6 +371,13 @@ function CallDetailPanel({ call, onClose }: { call: CallDetail; onClose: () => v
               {Object.entries(call.models || {})
                 .map(([k, v]) => `${k}: ${v}`)
                 .join(" · ")}
+            </dd>
+            <dt>Model routing</dt>
+            <dd className="small">
+              {call.routing && Object.keys(call.routing).length
+                ? `fast ${call.routing.fast ?? 0} · strong ${call.routing.strong ?? 0} LLM calls`
+                : "single model"}
+              {call.kb_prefetch_hits ? ` · ${call.kb_prefetch_hits} answered from prefetched knowledge` : ""}
             </dd>
             <dt>Tool calls / errors</dt>
             <dd>
