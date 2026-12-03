@@ -94,6 +94,23 @@ export type Stats = {
   calls_escalated: number;
   cost_per_resolved_call_usd: number | null;
   handoffs: { total: number; with_context: number; success_rate: number | null };
+  transfers?: {
+    requested: number;
+    delivered: number;
+    failed: number;
+    live_attempts: number;
+    live_ok: number;
+    live_fallbacks: number;
+    success_rate: number | null;
+    live_success_rate: number | null;
+  };
+  llm_savings?: {
+    cached_tokens: number;
+    cached_ratio: number | null;
+    history_trimmed_tokens: number;
+    cache_usd: number;
+    history_trim_usd: number;
+  };
   kb_gaps: number;
 };
 
@@ -194,13 +211,21 @@ export type CallRow = {
     eou_ms_avg?: number | null;
   };
   usage: Record<string, number>;
-  cost: { total_usd?: number; per_minute_usd?: number | null; stt_usd?: number; llm_usd?: number; tts_usd?: number };
+  cost: {
+    total_usd?: number;
+    per_minute_usd?: number | null;
+    stt_usd?: number;
+    llm_usd?: number;
+    tts_usd?: number;
+    savings?: { llm_cache_usd?: number; history_trim_usd?: number };
+  };
   turns: number;
   tool_calls: number;
   errors: number;
   models: Record<string, string>;
   routing?: Record<string, number>;
   kb_prefetch_hits?: number;
+  transfer?: { requested?: number; delivered?: number; live_attempts?: number; live_ok?: number; live_fallbacks?: number };
 };
 
 export type CallDetail = CallRow & {

@@ -102,13 +102,60 @@ def test_mcp_server(client):
                                        "clientInfo": {"name": "test", "version": "1"}})
     assert init["result"]["serverInfo"]["name"] == "clinic"
     tools = {t["name"] for t in _rpc(client, "tools/list")["result"]["tools"]}
-    assert tools == {"search_knowledge_base", "get_doctor", "get_free_slots"}
+    assert tools == {"search_knowledge_base", "get_doctor", "get_free_slots",
+                     "verify_caller", "book_appointment", "reschedule_appointment", "cancel_appointment"}
     res = _rpc(client, "tools/call", {"name": "search_knowledge_base", "arguments": {"query": "clinic timings"}})
     payload = res["result"].get("structuredContent") or json.loads(res["result"]["content"][0]["text"])
     assert payload["found"] is True
     res = _rpc(client, "tools/call", {"name": "get_doctor", "arguments": {"name_or_specialty": "skin rash"}})
     payload = res["result"].get("structuredContent") or json.loads(res["result"]["content"][0]["text"])
     assert payload["doctors"][0]["id"] == "dr-arjun-singh"
+
+
+def _tool(client, name, **args):
+    res = _rpc(client, "tools/call", {"name": name, "arguments": args})
+    return res["result"].get("structuredContent") or json.loads(res["result"]["content"][0]["text"])
+
+
+def test_mcp_write_tools_have_the_same_guardrails(client, app):
+    book = dict(doctor_id="dr-arjun-singh", date="2026-12-03", time="11:00", patient_name="Rahul Sharma",
+                phone="9876543210", idempotency_key="mcp-test-1")
+    # no confirmation: nothing is written
+    out = _tool(client, "book_appointment", caller_confirmed=False, **book)
+    assert out["status"] == "not_confirmed" and app.state.service.stats()["appointments"] == {}
+    out = _tool(client, "book_appointment", caller_confirmed=True, **book)
+    assert out["status"] == "booked" and out["confirmed_by_database"] is True
+    ref = out["reference"]
+    # a retry with the same key replays the first result: still one booking
+    again = _tool(client, "book_appointment", caller_confirmed=True, **book)
+    assert again["reference"] == ref and again.get("idempotent_replay") is True
+    assert app.state.service.stats()["appointments"] == {"booked": 1}
+    # the right phone with the wrong name can neither see nor change the booking
+    assert _tool(client, "verify_caller", phone="9876543210", patient_name="Meera Joshi")["error"] == "identity_not_verified"
+    out = _tool(client, "cancel_appointment", reference=ref, phone="9876543210", patient_name="Meera Joshi",
+                caller_confirmed=True, idempotency_key="mcp-test-2")
+    assert out["error"] == "identity_not_verified" and "doctor" not in out
+    # phone and name match
+    v = _tool(client, "verify_caller", phone="98765 43210", patient_name="rahul sharma")
+    assert v["verified"] is True and v["appointments"][0]["ref"] == ref
+    out = _tool(client, "reschedule_appointment", reference=ref, phone="9876543210", patient_name="Rahul Sharma",
+                new_date="2026-12-03", new_time="12:00", caller_confirmed=False, idempotency_key="mcp-test-3")
+    assert out["status"] == "not_confirmed"
+    out = _tool(client, "reschedule_appointment", reference=ref, phone="9876543210", patient_name="Rahul Sharma",
+                new_date="2026-12-03", new_time="12:00", caller_confirmed=True, idempotency_key="mcp-test-3")
+    assert out["status"] == "rescheduled" and out["confirmed_by_database"] is True
+    out = _tool(client, "cancel_appointment", reference=out["reference"], phone="9876543210",
+                patient_name="Rahul Sharma", caller_confirmed=True, idempotency_key="mcp-test-4")
+    assert out["status"] == "cancelled" and out["confirmed_by_database"] is True
+
+
+def test_mcp_verification_locks_after_three_failures(client, app):
+    _tool(client, "book_appointment", doctor_id="dr-arjun-singh", date="2026-12-03", time="11:00",
+          patient_name="Rahul Sharma", phone="9876543210", caller_confirmed=True, idempotency_key="mcp-lock")
+    for _ in range(3):
+        assert _tool(client, "verify_caller", phone="9876543210", patient_name="Someone Else")["error"] == "identity_not_verified"
+    # locked now, even with the right name
+    assert _tool(client, "verify_caller", phone="9876543210", patient_name="Rahul Sharma")["error"] == "verification_locked"
 
 
 @pytest.fixture

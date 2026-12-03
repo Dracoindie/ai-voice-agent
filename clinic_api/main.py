@@ -104,7 +104,8 @@ def create_app(service: ClinicService | None = None) -> FastAPI:
     settings = get_settings()
     install_log_redaction(configure_basic=True)
 
-    mcp = build_mcp(lambda: app.state.service, on_gap=lambda q, score: app.state.gaps.log(q, score, None))
+    mcp = build_mcp(lambda: app.state.service, on_gap=lambda q, score: app.state.gaps.log(q, score, None),
+                    get_idem=lambda: app.state.idem)
     # DNS-rebinding protection is off because every /mcp request must carry the agent key.
     mcp_app = mcp.streamable_http_app(
         stateless_http=True, json_response=True, streamable_http_path="/",

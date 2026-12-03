@@ -272,6 +272,59 @@ async def test_handoff_with_summary_and_fallback(clinic_client, service, app, on
     tickets = app.state.handoffs.list()
     assert len(tickets) == 1 and tickets[0]["status"] == expected and "700 rupee" in tickets[0]["summary"]
     assert state.recorder.outcome() == "handoff"
+    t = state.recorder.transfer_summary()
+    assert t["requested"] == 1 and t["delivered"] == 1 and t["success_rate"] == 1.0 and t["live_attempts"] == 0
+
+
+async def test_failed_live_transfer_falls_back_to_callback(clinic_client, service, app):
+    import asyncio
+
+    async def broken_transfer(number):
+        raise RuntimeError("SIP trunk down")
+
+    steps = [{"tool": "transfer_to_human", "args": {"reason": "asked for a human",
+                                                     "summary": "Caller wants to speak to the front desk."}},
+             {"text": "Connecting you now."}, {"text": "Sorry, the front desk will call you back."}]
+    session, agent, _, state = await make_session(
+        clinic_client, steps, service, caller_phone="+919876543210", channel="phone",
+        transfer_fn=broken_transfer, transfer_number="+918040001234",
+    )
+    async with session:
+        await session.start(agent)
+        await session.run(user_input="human please")
+        for _ in range(40):
+            if state.recorder.transfer["live_fallbacks"]:
+                break
+            await asyncio.sleep(0.1)
+    t = state.recorder.transfer_summary()
+    assert (t["live_attempts"], t["live_ok"], t["live_fallbacks"]) == (1, 0, 1)
+    assert t["success_rate"] == 1.0  # the caller still got a callback ticket with the summary
+    assert app.state.handoffs.list()[0]["status"] == "callback_requested"
+
+
+async def test_long_calls_trim_history_but_keep_call_state(clinic_client, service):
+    steps = [{"text": f"Answer {i}."} for i in range(20)]
+    session, agent, fake, state = await make_session(clinic_client, steps, service)
+    async with session:
+        await session.start(agent)
+        for i in range(8):
+            await session.run(user_input=f"small talk number {i}")
+        assert [i.text_content for i in fake.seen_contexts[-1].items if getattr(i, "role", "") == "user"][0] \
+            == "small talk number 0"  # nothing trimmed yet
+        assert state.recorder.history_trimmed_tokens == 0
+        state.verified = {"phone": "9876543210", "name": "Rahul Sharma", "refs": {"ABC123"}}
+        sizes = []
+        for i in range(8, 20):
+            await session.run(user_input=f"small talk number {i}")
+            sizes.append(len(fake.seen_contexts[-1].items))
+    assert max(sizes) <= 1 + 1 + 24  # instructions + call-state note + at most HISTORY_MAX_ITEMS
+    assert "small talk number 0" not in [i.text_content for i in fake.seen_contexts[-1].items]
+    assert state.recorder.history_trimmed_tokens > 0
+    ctx = fake.seen_contexts[-1]
+    assert ctx.items[0].id == agent.chat_ctx.items[0].id  # the system prompt is always sent
+    note = ctx.items[1].text_content
+    assert note.startswith("[Call state]") and "ABC123" in note
+    assert ctx.items[-1].text_content == "small talk number 19"
 
 
 async def test_phone_handoff_transfers_live(clinic_client, service):
@@ -299,6 +352,8 @@ async def test_phone_handoff_transfers_live(clinic_client, service):
                 break
             await asyncio.sleep(0.1)
     assert transferred == ["+918040001234"] and state.handoff["status"] == "transferred"
+    t = state.recorder.transfer_summary()
+    assert (t["requested"], t["delivered"], t["live_attempts"], t["live_ok"]) == (1, 1, 1, 1)
 
 
 async def test_kb_answers_and_gaps(clinic_client, service, app):

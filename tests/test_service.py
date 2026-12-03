@@ -172,3 +172,22 @@ def test_stats_and_calls(service):
     assert stats["latency_ms"]["p50"] == 900
     assert stats["task_completion_rate"] == 1.0
     assert stats["avg_cost_per_minute_usd"] == 0.01
+    assert stats["transfers"]["success_rate"] is None
+
+
+def test_stats_transfer_rate_and_llm_savings(service):
+    for i, (transfer, usage) in enumerate([
+        ({"requested": 1, "delivered": 1, "live_attempts": 1, "live_ok": 1}, {"llm_input_tokens": 1000, "llm_cached_tokens": 600}),
+        ({"requested": 1, "delivered": 1, "live_attempts": 1, "live_fallbacks": 1}, {"llm_input_tokens": 1000, "llm_cached_tokens": 200}),
+        ({"requested": 1, "failed": 1}, {"llm_input_tokens": 0, "llm_history_trimmed_tokens": 500}),
+    ]):
+        service.start_call(f"room-t{i}", "phone", "en")
+        service.finish_call(f"room-t{i}", {"outcome": "handoff", "duration_s": 30, "transfer": transfer, "usage": usage,
+                                           "cost": {"total_usd": 0.01, "savings": {"llm_cache_usd": 0.001, "history_trim_usd": 0.0002}}})
+    t = service.stats()["transfers"]
+    assert (t["requested"], t["delivered"], t["failed"]) == (3, 2, 1)
+    assert t["success_rate"] == 0.667 and t["live_success_rate"] == 0.5 and t["live_fallbacks"] == 1
+    sv = service.stats()["llm_savings"]
+    assert sv["cached_tokens"] == 800 and sv["cached_ratio"] == 0.4 and sv["history_trimmed_tokens"] == 500
+    assert sv["cache_usd"] == 0.003 and sv["history_trim_usd"] == 0.0006
+    assert service.get_call("room-t0")["transfer"]["live_ok"] == 1

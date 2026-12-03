@@ -38,6 +38,33 @@ def test_recorder_latency_cost_outcome():
     assert abs(c["total_usd"] - (c["stt_usd"] + c["llm_usd"] + c["tts_usd"] + c["transport_usd"])) < 1e-5
 
 
+def test_cached_tokens_are_discounted_and_reported():
+    from shared import pricing
+
+    r = CallRecorder("c2", "web", Redactor(), {"llm": "groq/openai/gpt-oss-120b"}, multilingual_stt=True)
+    r.history_trimmed_tokens = 2000
+    usage = AgentSessionUsage(model_usage=[
+        LLMModelUsage(provider="groq", model="openai/gpt-oss-120b", input_tokens=10_000, input_cached_tokens=6_000,
+                      output_tokens=0),
+    ])
+    s = r.summary(usage)
+    full = 10_000 / 1e6 * 0.33
+    assert abs(s["cost"]["llm_usd"] - (full - 6_000 / 1e6 * 0.33 * 0.5)) < 1e-6
+    assert abs(s["cost"]["savings"]["llm_cache_usd"] - 6_000 / 1e6 * 0.33 * 0.5) < 1e-6
+    assert abs(s["cost"]["savings"]["history_trim_usd"] - 2_000 / 1e6 * 0.33) < 1e-6
+    assert s["usage"]["llm_cached_ratio"] == 0.6 and s["usage"]["llm_history_trimmed_tokens"] == 2000
+    assert pricing.llm_cost("groq", "openai/gpt-oss-20b", 1_000_000, 0) == 0.17
+
+
+def test_transfer_summary():
+    r = CallRecorder("c3", "phone", Redactor(), {}, False)
+    assert r.summary()["transfer"]["success_rate"] is None
+    for ev in ("requested", "delivered", "live_attempt", "live_fallback"):
+        r.record_transfer(ev)
+    t = r.summary()["transfer"]
+    assert t["success_rate"] == 1.0 and t["live_success_rate"] == 0.0 and t["live_fallbacks"] == 1
+
+
 def test_outcomes():
     r = CallRecorder("c", "web", Redactor(), {}, False)
     assert r.outcome() == "no_speech"

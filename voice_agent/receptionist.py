@@ -33,6 +33,13 @@ _DEVANAGARI = re.compile(r"[ऀ-ॿ]")
 _LATIN = re.compile(r"[A-Za-z]")
 KB_MARKER = "[Approved knowledge base]"
 MAX_VERIFY_ATTEMPTS = 3
+# History trimming: the system prompt is always sent; of the conversation, once it is
+# longer than HISTORY_MAX_ITEMS, the oldest items are dropped in blocks of HISTORY_STEP
+# so the start of the prompt stays the same for several turns (keeps Groq's prompt cache warm).
+HISTORY_MAX_ITEMS = 24
+HISTORY_KEEP = 16
+HISTORY_STEP = 8
+STATE_MARKER = "[Call state]"
 
 NOT_CONFIRMED = (
     "NOT CONFIRMED: the booking system did not confirm this change, so do NOT tell the caller it is done. "
@@ -76,6 +83,32 @@ def detect_language(text: str) -> str | None:
     return "hi" if deva >= latin else "en"
 
 
+def _approx_tokens(item: Any) -> int:
+    """Rough token count of a chat item (about 4 characters per token)."""
+    if getattr(item, "type", "") == "message":
+        text = item.text_content or ""
+    elif getattr(item, "type", "") == "function_call":
+        text = f"{item.name}{item.arguments}"
+    else:
+        text = str(getattr(item, "output", "") or "")
+    return len(text) // 4 + 4
+
+
+def _state_note(state: "CallState") -> str | None:
+    """What the agent must not forget when older turns are trimmed."""
+    parts = []
+    if state.verified:
+        refs = ", ".join(sorted(state.verified["refs"])) or "none upcoming"
+        parts.append(f"the caller is verified (their bookings: {refs})")
+    if state.handoff:
+        parts.append(f"a front-desk request was made, ticket {state.handoff.get('ticket')} ({state.handoff.get('status')})")
+    if state.write_seq:
+        parts.append(f"{state.write_seq} booking change(s) confirmed by the database on this call")
+    if not parts:
+        return None
+    return f"{STATE_MARKER} Earlier turns are summarised: " + "; ".join(parts) + "."
+
+
 def _clean_ref(ref: str) -> str:
     return "".join(ch for ch in (ref or "").upper() if ch.isalnum())
 
@@ -102,6 +135,7 @@ class Receptionist(Agent):
         tools: list | None = None,
         native_kb_tool: bool = True,
         prefetch_kb: bool = True,
+        history_max_items: int = HISTORY_MAX_ITEMS,
     ) -> None:
         extra = list(tools or [])
         if native_kb_tool:
@@ -120,6 +154,7 @@ class Receptionist(Agent):
         super().__init__(instructions=instructions, tools=extra)
         self.clinic = clinic
         self.prefetch_kb = prefetch_kb
+        self.history_max_items = history_max_items
         self._kb_counted: set[str] = set()
 
     # --------------------------------------------------------- language
@@ -190,13 +225,40 @@ class Receptionist(Agent):
         """Retrieve approved passages for the caller's message before every LLM call
         (including preemptive generation). A clinic question is then answered in one
         LLM pass with no tool round trip, by the fast model when nothing else is going on."""
-        if self.prefetch_kb:
-            kb = self._kb_context(chat_ctx)
-            if kb:
-                chat_ctx = chat_ctx.copy()
-                chat_ctx.add_message(role="system", content=kb)
+        kb = self._kb_context(chat_ctx) if self.prefetch_kb else None
+        chat_ctx = self._trim_history(chat_ctx)
+        if kb:
+            chat_ctx = chat_ctx.copy()
+            chat_ctx.add_message(role="system", content=kb)
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
             yield chunk
+
+    def _trim_history(self, chat_ctx: lk_llm.ChatContext) -> lk_llm.ChatContext:
+        """Send the system prompt plus the recent conversation only. What matters from
+        older turns (verification, references, handoff) lives in CallState and is added
+        back as a short note, and every guardrail is enforced in the tools anyway."""
+        if self.history_max_items <= 0:
+            return chat_ctx
+        items = chat_ctx.items
+        lead = 1 if items and getattr(items[0], "type", "") == "message" and items[0].role in ("system", "developer") else 0
+        n = len(items) - lead
+        if n <= self.history_max_items:
+            return chat_ctx
+        keep = HISTORY_KEEP + (n - HISTORY_KEEP) % HISTORY_STEP
+        trimmed = chat_ctx.copy().truncate(max_items=keep)
+        kept = {it.id for it in trimmed.items}
+        dropped = [it for it in items[lead:] if it.id not in kept]
+        state: CallState = self.session.userdata
+        if state.recorder:
+            state.recorder.history_trimmed_tokens += sum(_approx_tokens(it) for it in dropped)
+        note = _state_note(state)
+        if note:
+            at = 0
+            while at < len(trimmed.items) and getattr(trimmed.items[at], "type", "") == "message" \
+                    and trimmed.items[at].role in ("system", "developer"):
+                at += 1
+            trimmed.items.insert(at, lk_llm.ChatMessage(role="system", content=[note]))
+        return trimmed
 
     async def _search_knowledge_base(self, context: RunContext[CallState], question: str) -> dict[str, Any]:
         state = context.userdata
@@ -522,6 +584,8 @@ class Receptionist(Agent):
         live_transfer = staff.get("available") and state.channel == "phone" and state.transfer_fn and state.transfer_number
         if not live_transfer and not phone:
             raise ToolError("Ask the caller for a phone number the front desk can call back on, then call this again.")
+        if state.recorder:
+            state.recorder.record_transfer("requested")
         if live_transfer:
             status = "transferred"
         elif staff.get("available"):
@@ -535,6 +599,8 @@ class Receptionist(Agent):
                 else f"Caller needs help: {reason}"[:1000], phone=phone, status=status,
             )
         except (ClinicAPIError, ClinicUnavailable):
+            if state.recorder:
+                state.recorder.record_transfer("failed")
             raise ToolError(
                 "Could not create the handoff request because the system is not responding. Apologise and give the "
                 f"clinic number {state.clinic_phone} so the caller can reach the front desk directly."
@@ -543,6 +609,7 @@ class Receptionist(Agent):
         state.in_flow = False
         if state.recorder:
             state.recorder.record_action("handoff", ticket=ticket["ticket"], status=status)
+            state.recorder.record_transfer("delivered")
 
         if live_transfer:
             asyncio.create_task(self._transfer_after_speech(context, ticket["ticket"]))
@@ -566,8 +633,12 @@ class Receptionist(Agent):
             await asyncio.sleep(0.25)
             if session.agent_state not in ("speaking", "thinking"):
                 break
+        if state.recorder:
+            state.recorder.record_transfer("live_attempt")
         try:
             await state.transfer_fn(state.transfer_number)  # type: ignore[misc]
+            if state.recorder:
+                state.recorder.record_transfer("live_ok")
             log.info("call %s transferred to the front desk (ticket %s)", state.call_id, ticket)
         except Exception as e:
             log.error("SIP transfer failed: %s", type(e).__name__)
@@ -579,6 +650,7 @@ class Receptionist(Agent):
                 state.handoff["status"] = "callback_requested"
             if state.recorder:
                 state.recorder.record_action("handoff", ticket=ticket, status="callback_requested")
+                state.recorder.record_transfer("live_fallback")
             session.generate_reply(
                 instructions="The transfer to the front desk failed. Apologise briefly and say the front desk will "
                 f"call them back soon about ticket {' '.join(ticket)}."

@@ -161,6 +161,7 @@ class Result:
             "tool_calls": [e["name"] for e in self.env.tool_calls()],
             "turn_latency_ms": [round(x) for x in self.env.latencies_ms],
             "routing": summary.get("routing", {}),
+            "transfer": summary.get("transfer", {}),
             "usage": summary.get("usage", {}),
             "cost_usd": summary.get("cost", {}).get("total_usd"),
             "transcript": [

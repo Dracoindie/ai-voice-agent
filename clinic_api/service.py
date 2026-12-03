@@ -643,6 +643,7 @@ class ClinicService:
             "models": summary.get("models", {}),
             "routing": summary.get("routing", {}),
             "kb_prefetch_hits": summary.get("kb_prefetch_hits", 0),
+            "transfer": summary.get("transfer", {}),
         }
         if full:
             view["transcript"] = summary.get("transcript", [])
@@ -677,9 +678,18 @@ class ClinicService:
         usage_tot: dict[str, float] = {}
         for c in calls:
             for k, v in (c.get("usage") or {}).items():
-                if isinstance(v, (int, float)):
+                if isinstance(v, (int, float)) and k != "llm_cached_ratio":
                     usage_tot[k] = usage_tot.get(k, 0) + v
         handoffs = conn.execute("SELECT status, summary FROM handoffs").fetchall()
+        transfer: dict[str, int] = {}
+        savings: dict[str, float] = {}
+        for c in calls:
+            for k, v in (c.get("transfer") or {}).items():
+                if isinstance(v, int) and not isinstance(v, bool):
+                    transfer[k] = transfer.get(k, 0) + v
+            for k, v in ((c.get("cost") or {}).get("savings") or {}).items():
+                savings[k] = savings.get(k, 0.0) + (v or 0)
+        requested, live = transfer.get("requested", 0), transfer.get("live_attempts", 0)
         handoff_ok = sum(
             1 for h in handoffs if h["status"] in {"transferred", "staff_notified", "callback_requested", "resolved"} and len(h["summary"]) >= 10
         )
@@ -709,6 +719,25 @@ class ClinicService:
                 "total": len(handoffs),
                 "with_context": handoff_ok,
                 "success_rate": round(handoff_ok / len(handoffs), 3) if handoffs else None,
+            },
+            "transfers": {
+                "requested": requested,
+                "delivered": transfer.get("delivered", 0),
+                "failed": transfer.get("failed", 0),
+                "live_attempts": live,
+                "live_ok": transfer.get("live_ok", 0),
+                "live_fallbacks": transfer.get("live_fallbacks", 0),
+                # caller reached staff or got a callback ticket with a summary (target 98%)
+                "success_rate": round(transfer.get("delivered", 0) / requested, 3) if requested else None,
+                "live_success_rate": round(transfer.get("live_ok", 0) / live, 3) if live else None,
+            },
+            "llm_savings": {
+                "cached_tokens": int(usage_tot.get("llm_cached_tokens", 0)),
+                "cached_ratio": round(usage_tot.get("llm_cached_tokens", 0) / usage_tot["llm_input_tokens"], 3)
+                if usage_tot.get("llm_input_tokens") else None,
+                "history_trimmed_tokens": int(usage_tot.get("llm_history_trimmed_tokens", 0)),
+                "cache_usd": round(savings.get("llm_cache_usd", 0.0), 5),
+                "history_trim_usd": round(savings.get("history_trim_usd", 0.0), 5),
             },
             "kb_gaps": conn.execute("SELECT COUNT(*) FROM kb_gaps").fetchone()[0],
         }

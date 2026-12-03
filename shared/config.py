@@ -77,6 +77,8 @@ class Settings:
     # Knowledge-base and read-only tools come from the clinic MCP server (/mcp);
     # the agent falls back to built-in tools if it can't connect.
     use_mcp: bool = field(default_factory=lambda: _bool("USE_MCP", True))
+    # Conversation items sent to the LLM besides the system prompt (0 = send everything).
+    history_max_items: int = field(default_factory=lambda: int(_env("HISTORY_MAX_ITEMS", "24") or 24))
     # Phone calls: transfer here when staff are available (E.164, e.g. +918040001234).
     human_transfer_number: str = field(default_factory=lambda: _env("HUMAN_TRANSFER_NUMBER"))
 
@@ -105,6 +107,9 @@ class Settings:
             log.warning("AGENT_API_KEY is using the development default; set it in .env before deploying")
         if self.data_secret == _DEV_SECRET:
             log.warning("DATA_ENCRYPTION_SECRET is using the development default; set it in .env before deploying")
+        if not self.dashboard_token:
+            log.warning("DASHBOARD_TOKEN is empty, so the dashboard API is open to anyone who can reach this port; "
+                        "set it in .env before exposing the API beyond localhost")
 
     def missing_voice_keys(self) -> list[str]:
         missing = []

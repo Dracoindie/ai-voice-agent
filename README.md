@@ -21,6 +21,23 @@ flowchart LR
     B -- token request --> API
 ```
 
+## Results vs targets
+
+The simulated column runs in CI on every push. The live column is filled in from real calls by `python scripts/perf_report.py`, which also writes the full [performance report](docs/performance-report.md).
+
+<!-- results:start -->
+| Target | Goal | Simulated calls (CI) | Live calls | Evidence |
+|---|---|---|---|---|
+| Task completion (main scenarios) | ≥ 85% | 100% (10 / 10) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [simulation-report.md](docs/simulation-report.md) |
+| False booking confirmations | 0 | 0 | _pending: make test calls, then run `python scripts/perf_report.py`_ | [simulator checks](simulator/scenarios.py), [demo_failure.py](scripts/demo_failure.py) |
+| Unsupported hallucinations (questions outside the KB) | ≤ 2% | 0% (14 / 14 out-of-scope questions refused), 0 ungrounded answers | checked offline: real calls have no answer key | [tests/test_kb.py](tests/test_kb.py), [out_of_scope.json](tests/regressions/out_of_scope.json) |
+| P95 turn latency (end of turn to first audio) | ≤ 2.0 s | needs audio: measured on real calls | _pending: make test calls, then run `python scripts/perf_report.py`_ | [performance-report.md](docs/performance-report.md) |
+| Transfer success (valid attempts with a summary) | ≥ 98% | 100% (1 / 1) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [test_agent.py](tests/test_agent.py) handoff tests, dashboard **Transfers** tile |
+| Cost per successfully resolved call | lowest | $0.0522 (cost model) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [performance-report.md](docs/performance-report.md) |
+
+_Live column from 0 completed call(s) in the local database, updated 03 Dec 2026, 08:44 by `python scripts/perf_report.py`._
+<!-- results:end -->
+
 ## How it meets the challenge
 
 | Requirement | Where |
@@ -32,8 +49,8 @@ flowchart LR
 | API timeouts, slot taken before commit | Idempotency keys and retries, fault injection (`/api/admin/faults`), transactional booking that returns alternatives. Demo: `python scripts/demo_failure.py`. |
 | Hinglish and background noise | Deepgram `multi`, Hinglish synonyms in retrieval, noise markers ignored, LiveKit noise cancellation, Hindi voice switching. |
 | Block access to other customers' information | Generic errors, verified-references-only, a locked verification after 3 failures. Scenario 10. |
-| Observability | Per-turn latency breakdown, tokens, audio seconds, TTS characters, cost per call and per resolved call, routing counts, redacted transcripts and logs. |
-| MCP | MCP server at `/mcp/`; the agent loads its knowledge tools from it with LiveKit's `MCPToolset` (falls back to built-in tools). |
+| Observability | Per-turn latency breakdown, tokens, audio seconds, TTS characters, cost per call and per resolved call, transfer success rate (attempts, live transfers, fallbacks), cached and trimmed tokens with their savings, routing counts, redacted transcripts and logs. |
+| MCP | MCP server at `/mcp/` with knowledge, doctor and slot tools plus `verify_caller`, `book_appointment`, `reschedule_appointment` and `cancel_appointment` (same identity, confirmation, idempotency and read-back guardrails). The agent loads its knowledge tools from it with LiveKit's `MCPToolset` (falls back to built-in tools). |
 | Fast LLM plus a stronger one, with routing | [voice_agent/routing.py](voice_agent/routing.py): knowledge turns to GPT-OSS 20B, anything transactional to GPT-OSS 120B. |
 | Simulated caller suite (10 scenarios) | [simulator/](simulator/): `python -m simulator` (also in CI) and `--live` with real models. Report: [docs/simulation-report.md](docs/simulation-report.md). |
 | Failure and recovery demo | [scripts/demo_failure.py](scripts/demo_failure.py) |
@@ -131,11 +148,11 @@ Keep the dashboard (http://localhost:3000/dashboard) open on a second screen. Th
 10. **Self-improvement.** Open **Improve**, press **Propose fixes**, write an answer for the MRI theme (for example "We don't do MRI scans at the clinic. Our doctors can refer you to a diagnostic centre."), **Validate**, enter your name, **Approve and deploy**. Call again and ask about MRI: she now answers. Then **Roll back** to show the previous version comes back.
 11. **End the call** and open it on the dashboard: per-turn latency, fast/strong model calls, cost breakdown and the redacted transcript.
 
-Talking points: cost per resolved call and p95 latency from the KPI cards, 10/10 simulated scenarios with 0 false confirmations, and 137 tests (`pytest`).
+Talking points: cost per resolved call and p95 latency from the KPI cards, 10/10 simulated scenarios with 0 false confirmations, and 144 tests (`pytest`).
 
 ## The dashboard
 
-- **KPI cards**: cost per resolved call (the headline), calls handled and handed to staff, task completion rate, response latency p50 and p95, handoffs with context, bookings made by voice.
+- **KPI cards**: cost per resolved call (the headline), calls handled and handed to staff, task completion rate, response latency p50 and p95, transfer success rate (target 98%), LLM tokens saved by the prompt cache and history trimming, bookings made by voice.
 - **Front desk handoffs**: tickets with the summary for staff, masked callback number and status, a staff online/offline toggle and "Mark done".
 - **Calls table**: channel, language, duration, outcome, turns, latency (end-to-end, LLM first token, TTS first audio), cost. Click a call for a per-turn latency chart, a cost breakdown by provider, models used, and the PII-redacted transcript.
 - **Appointments table**: masked patient name and phone, doctor, time, status, and whether it was moved.
@@ -151,7 +168,8 @@ Everything is in `.env` (see [.env.example](.env.example) for all options):
 - **Models**: `GROQ_MODEL`, `GROQ_FALLBACK_MODEL`, `DEEPGRAM_MODEL`, `DEEPGRAM_LANGUAGE` (`multi` for English + Hindi, `en` for English only).
 - **Clinic**: edit [clinic_api/clinic.json](clinic_api/clinic.json) for the clinic name, address, hours, holidays, doctors (specialty, fee, languages, weekly hours, slot length), doctor leave and front-desk handoff hours. Restart the API to apply.
 - **Knowledge base**: markdown files in [knowledge_base/](knowledge_base/), one passage per `## heading`. Approved additions from the Improve page go to `knowledge_base/learned/`.
-- **Routing and tools**: `LLM_ROUTING` (`auto` or `off`), `GROQ_FAST_MODEL`, `USE_MCP`, and `HUMAN_TRANSFER_NUMBER` for live transfers on phone calls.
+- **Routing and tools**: `LLM_ROUTING` (`auto` or `off`), `GROQ_FAST_MODEL`, `USE_MCP`, `HISTORY_MAX_ITEMS` (conversation items sent to the LLM, default 24), and `HUMAN_TRANSFER_NUMBER` for live transfers on phone calls.
+- **Security**: set `DASHBOARD_TOKEN` before the API is reachable from another machine (see [docs/security.md](docs/security.md)).
 - **Behaviour**: `MAX_CALL_MINUTES`, `ENABLE_THINKING_SOUND`, `ENABLE_NOISE_CANCELLATION`.
 
 ## Phone calls (optional)
@@ -162,7 +180,7 @@ The same agent answers real phone calls through LiveKit SIP and a Twilio number.
 
 ```bash
 source .venv/bin/activate                 # Windows: .venv\Scripts\activate
-pytest                                    # 137 tests, about 15 seconds, no keys or network needed
+pytest                                    # 144 tests, about 15 seconds, no keys or network needed
 python -m simulator                       # the 10 challenge scenarios -> docs/simulation-report.md
 python -m simulator --live --only 1 3 9   # same checks with the real Groq models (uses your Groq quota)
 python scripts/demo_failure.py            # timeout, outage and recovery demo
@@ -170,7 +188,7 @@ python scripts/perf_report.py             # cost per resolved call and latency f
 cd frontend && npm run build
 ```
 
-The tests cover booking rules, double booking under concurrency, date parsing, encryption at rest, auth, PII redaction, cost and latency math, provider fallbacks, the knowledge base and its regressions, idempotent retries with real client timeouts, fault injection, handoffs, the MCP server and client, the improvement loop from proposal to rollback, routing, and **full agent conversations**: the real agent, tools and API with a scripted LLM in place of Groq.
+The tests cover booking rules, double booking under concurrency, date parsing, encryption at rest, auth, PII redaction, cost and latency math, provider fallbacks, the knowledge base and its regressions, idempotent retries with real client timeouts, fault injection, handoffs and transfer tracking, history trimming and cached-token savings, the MCP server (including its booking guardrails) and client, the improvement loop from proposal to rollback, routing, and **full agent conversations**: the real agent, tools and API with a scripted LLM in place of Groq.
 
 The simulator runs each scenario against the real prompt, tools, API and a throwaway database, then checks the database and what Asha said: bookings exist (or don't), no false confirmations, every number she said appears in what she was given, other patients' details never reach the caller or the LLM. A full `--live` run uses roughly 100K Groq tokens, a large share of the free tier's daily limit, so run a few scenarios at a time.
 

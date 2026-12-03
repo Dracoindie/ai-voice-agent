@@ -16,7 +16,7 @@ flowchart LR
     R -->|knowledge turns| F[Groq GPT-OSS 20B]
     R -->|booking turns| S[Groq GPT-OSS 120B<br/>failover 20B]
     A -->|REST + agent key| API[Clinic API<br/>FastAPI + SQLite]
-    A -->|MCP| MCP[/mcp: knowledge base,<br/>doctors, free slots/]
+    A -->|MCP| MCP[/mcp: knowledge base, doctors,<br/>free slots, guarded bookings/]
     MCP --- API
     API --- KB[(Approved knowledge base<br/>markdown + BM25)]
     API --- DB[(SQLite: appointments,<br/>calls, handoffs, gaps)]
@@ -44,7 +44,7 @@ flowchart LR
 | Claiming success that didn't happen | After every write the agent reads the booking back from the database. Only then does the tool return `confirmed_by_database: true`. Any timeout or outage returns `NOT CONFIRMED`, and the prompt forbids saying "booked" without the flag. |
 | Duplicate bookings on retries | Each write carries an idempotency key (call, action, attempt, arguments). A retry after a timeout gets the stored result of the first attempt. A unique index makes double booking a slot impossible even across simultaneous calls. |
 | Slot taken between offer and booking | The booking runs in one transaction; a lost race returns `slot_taken` with the nearest free alternatives, which the agent offers. |
-| Nobody to hand over to | `transfer_to_human` checks staff availability (dashboard toggle and front-desk hours). Phone calls transfer live over SIP when staff are free; web calls notify staff; otherwise a callback ticket with a summary is created and the caller gets the ticket number. A failed transfer falls back to a callback. |
+| Nobody to hand over to | `transfer_to_human` checks staff availability (dashboard toggle and front-desk hours). Phone calls transfer live over SIP when staff are free; web calls notify staff; otherwise a callback ticket with a summary is created and the caller gets the ticket number. A failed transfer falls back to a callback. Every request, live transfer, success and fallback is counted per call, and the dashboard shows the transfer success rate against the 98% target. |
 | Personal data | Names and phone numbers are encrypted at rest; lookups use a keyed hash. Logs, transcripts, gap logs and handoff summaries are redacted. |
 
 ## Self-improving loop (with a human in charge)
@@ -71,7 +71,7 @@ The same rules apply in CI: `tests/test_kb.py` runs every regression and out-of-
 
 ## MCP
 
-The clinic API serves an MCP server at `/mcp` (streamable HTTP, protected by the agent key) with read-only tools: `search_knowledge_base`, `get_doctor` and `get_free_slots`. The voice agent loads its knowledge tools from it with LiveKit's `MCPToolset`, so any MCP client (Claude Desktop, an IDE, another agent) sees the same approved answers and feeds the same gap log. If MCP can't be reached the agent uses identical built-in tools. Writes stay on the REST endpoints with identity checks.
+The clinic API serves an MCP server at `/mcp` (streamable HTTP, protected by the agent key). Read tools: `search_knowledge_base`, `get_doctor` and `get_free_slots`. Write tools: `verify_caller`, `book_appointment`, `reschedule_appointment` and `cancel_appointment`, with the same guardrails as the agent: `caller_confirmed` on every write, phone **and** name for existing bookings (3 failures lock the number for 15 minutes), idempotency keys, and a database read-back before `confirmed_by_database: true`. The voice agent loads its knowledge tools from it with LiveKit's `MCPToolset`, so any MCP client (Claude Desktop, an IDE, another agent) sees the same approved answers and feeds the same gap log. If MCP can't be reached the agent uses identical built-in tools.
 
 ## Latency optimisations
 
@@ -86,6 +86,7 @@ The clinic API serves an MCP server at `/mcp` (streamable HTTP, protected by the
 | Language picked from the reply's first characters | No extra tool call to switch the Hindi voice. |
 | VAD and turn detector loaded once per worker | No model loading at call start. |
 | Short replies (1 to 2 sentences) | Less TTS time and less audio to wait for. |
+| History trimming | Long calls send the system prompt plus the last 16 to 23 conversation items, so the prompt (and time to first token) stops growing. |
 | Local SQLite and in-process BM25 | Tool calls and retrieval take milliseconds. |
 
 Target: p95 turn latency at or under 2 seconds. Measured per turn on the dashboard and in `docs/performance-report.md`.
@@ -99,6 +100,8 @@ The headline metric is **cost per successfully resolved call**: total cost of al
 | Routing knowledge turns to GPT-OSS 20B | The 20B model costs about half as much per token as the 120B. |
 | Knowledge prefetch | One LLM call per clinic question instead of two. |
 | Short spoken replies | Text to speech is the largest cost line, so fewer characters save the most. |
+| History trimming | Once a call passes 24 conversation items, the oldest are dropped in blocks of 8 (`HISTORY_MAX_ITEMS`). A short `[Call state]` note keeps what matters (verified, references, ticket); the guardrails live in code, so nothing unsafe depends on old turns. Trimmed tokens and their price are reported per call. |
+| Prompt caching | Groq bills cached prompt tokens at half price on GPT-OSS. The system prompt comes first and never changes during a call, and trimming in blocks keeps the start of the prompt stable for several turns, so it stays cached. Cached tokens and the money saved are reported per call, on the dashboard and in the performance report. |
 | Retrieval with BM25, not an embedding API | No per-query embedding cost, deterministic and testable. |
 | Deepgram `multi` only once | One STT stream handles English and Hindi; no second recogniser. |
 | Fallbacks only on failure | Backup providers cost nothing until they're used. |
@@ -107,6 +110,6 @@ The headline metric is **cost per successfully resolved call**: total cost of al
 
 ## Testing
 
-- `pytest`: 137 tests, no keys or network. They cover scheduling rules, concurrency, encryption, auth, PII redaction, the knowledge base and its regressions, idempotent retries with real client timeouts, fault injection, handoffs, the MCP server and client, the improvement loop end to end, routing, and full agent conversations with a scripted LLM.
+- `pytest`: 144 tests, no keys or network. They cover scheduling rules, concurrency, encryption, auth, PII redaction, the knowledge base and its regressions, idempotent retries with real client timeouts, fault injection, handoffs, the MCP server (including its booking guardrails) and client, transfer tracking, history trimming, the improvement loop end to end, routing, and full agent conversations with a scripted LLM.
 - `python -m simulator`: the 10 challenge scenarios with database and transcript checks; `--live` runs them with the real Groq models.
 - `python scripts/demo_failure.py`: timeout after commit, outage and recovery, with no false confirmation and no duplicate booking.

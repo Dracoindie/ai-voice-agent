@@ -30,7 +30,7 @@ The API is documented at http://localhost:8000/docs (OpenAPI). Read endpoints ar
 | GET / POST | `/api/staff`, `/api/handoffs` | Staff availability and handoff tickets |
 | POST | `/api/kb/gaps` | Log a question the knowledge base couldn't answer |
 | POST / DELETE | `/api/admin/faults` | Fault injection for demos and tests |
-| POST | `/mcp/` | MCP server (streamable HTTP): `search_knowledge_base`, `get_doctor`, `get_free_slots` |
+| POST | `/mcp/` | MCP server (streamable HTTP): `search_knowledge_base`, `get_doctor`, `get_free_slots`, `verify_caller`, `book_appointment`, `reschedule_appointment`, `cancel_appointment` |
 | POST | `/api/session` | LiveKit token for a browser call |
 | GET | `/api/dashboard/*` | Stats, appointments, calls, handoffs (masked PII) |
 | GET / POST | `/api/improve/*` | Improvement loop: themes, proposals, validate, approve, reject, rollback |
@@ -39,7 +39,17 @@ Writes accept an `idempotency_key`: a retry with the same key returns the stored
 
 ## Use the clinic from any MCP client
 
-`/mcp/` exposes read-only clinic tools to any MCP client over streamable HTTP. Send the agent key as the `X-Agent-Key` header. For example, with an MCP client that supports remote servers, point it at `http://localhost:8000/mcp/` with that header.
+`/mcp/` exposes the clinic to any MCP client over streamable HTTP. Send the agent key as the `X-Agent-Key` header. For example, with an MCP client that supports remote servers, point it at `http://localhost:8000/mcp/` with that header.
+
+| Tool | What it does | Guardrails |
+|---|---|---|
+| `search_knowledge_base` | Approved passages for a question | `found: false` when nothing is approved; the question is logged for the Improve page |
+| `get_doctor`, `get_free_slots` | Doctor profiles, free slots | read-only |
+| `verify_caller` | Upcoming bookings for a phone number **and** patient name | one generic error for every mismatch; 3 failures lock the number for 15 minutes |
+| `book_appointment` | Book a free slot | `caller_confirmed` must be true; `idempotency_key` makes retries safe; read back before `confirmed_by_database: true` |
+| `reschedule_appointment`, `cancel_appointment` | Change an existing booking | phone **and** name must match the booking, plus everything above |
+
+The voice agent itself loads only the knowledge and doctor tools over MCP; its own write tools add call-level checks (verification once per call, verified references only).
 
 A WhatsApp bot, a web booking form, or a staff tool can use the same endpoints, and the same booking rules apply everywhere.
 

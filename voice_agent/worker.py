@@ -292,6 +292,7 @@ async def entrypoint(ctx: JobContext) -> None:
         clinic=clinic,
         tools=tools,
         native_kb_tool=mcp_tools is None,
+        history_max_items=s.history_max_items,
     )
 
     await session.start(

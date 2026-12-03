@@ -35,6 +35,11 @@ def build_report(results: list[dict], mode: str) -> tuple[dict, str]:
     for r in results:
         for k, v in (r.get("routing") or {}).items():
             routing[k] = routing.get(k, 0) + (v or 0)
+    transfer = {"requested": 0, "delivered": 0}
+    for r in results:
+        for k in transfer:
+            transfer[k] += (r.get("transfer") or {}).get(k, 0) or 0
+    transfer["success_rate"] = round(transfer["delivered"] / transfer["requested"], 3) if transfer["requested"] else None
     summary = {
         "mode": mode,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
@@ -46,6 +51,7 @@ def build_report(results: list[dict], mode: str) -> tuple[dict, str]:
         "ungrounded_numbers": ungrounded,
         "turn_latency_ms": {"p50": _pct(lat, 50), "p95": _pct(lat, 95), "samples": len(lat)},
         "llm_routing": routing,
+        "transfers": transfer,
         "avg_cost_usd": round(statistics.mean(costs), 5) if costs else None,
     }
     lines = [
@@ -62,6 +68,8 @@ def build_report(results: list[dict], mode: str) -> tuple[dict, str]:
         f"| Task completion | {summary['task_completion_rate']:.0%} | ≥ 85% |" if results else None,
         f"| False booking confirmations | {len(false_conf)} | 0 |",
         f"| Answers with ungrounded numbers | {len(ungrounded)} | ≤ 2% |",
+        f"| Handoffs delivered with a summary | {transfer['delivered']} / {transfer['requested']} | ≥ 98% |"
+        if transfer["requested"] else None,
         f"| Turn latency p50 / p95 (text only, no audio) | {summary['turn_latency_ms']['p50']:.0f} / {summary['turn_latency_ms']['p95']:.0f} ms | p95 ≤ 2000 ms |"
         if lat and mode == "live" else None,
         f"| LLM calls fast / strong | {routing.get('fast', 0)} / {routing.get('strong', 0)} | |" if mode == "live" else None,

@@ -131,9 +131,14 @@ function Dashboard() {
           sub={`p95 ${fmtMs(stats?.latency_ms.p95)} · ${stats?.latency_ms.samples ?? 0} turns`}
         />
         <Kpi
-          label="Handoffs with context"
-          value={fmtPct(stats?.handoffs?.success_rate)}
-          sub={`${stats?.handoffs?.total ?? 0} handoffs · ${stats?.kb_gaps ?? 0} unanswered questions`}
+          label="Transfer success"
+          value={fmtPct(stats?.transfers?.success_rate)}
+          sub={`${stats?.transfers?.delivered ?? 0} of ${stats?.transfers?.requested ?? 0} with summary · live ${stats?.transfers?.live_ok ?? 0}/${stats?.transfers?.live_attempts ?? 0}, ${stats?.transfers?.live_fallbacks ?? 0} fell back · target 98%`}
+        />
+        <Kpi
+          label="LLM tokens saved"
+          value={fmtUsd((stats?.llm_savings?.cache_usd ?? 0) + (stats?.llm_savings?.history_trim_usd ?? 0), 4)}
+          sub={`${stats?.llm_savings?.cached_tokens ?? 0} cached (${fmtPct(stats?.llm_savings?.cached_ratio)}) · ${stats?.llm_savings?.history_trimmed_tokens ?? 0} trimmed`}
         />
         <Kpi
           label="Upcoming bookings"
@@ -355,7 +360,9 @@ function CallDetailPanel({ call, onClose }: { call: CallDetail; onClose: () => v
             <dd>
               {fmtUsd(call.cost?.llm_usd, 5)}{" "}
               <span className="muted">
-                · {u.llm_input_tokens ?? 0} in / {u.llm_output_tokens ?? 0} out tokens
+                · {u.llm_input_tokens ?? 0} in ({u.llm_cached_tokens ?? 0} cached) / {u.llm_output_tokens ?? 0} out
+                tokens · {u.llm_history_trimmed_tokens ?? 0} trimmed, saved{" "}
+                {fmtUsd((call.cost?.savings?.llm_cache_usd ?? 0) + (call.cost?.savings?.history_trim_usd ?? 0), 5)}
               </span>
             </dd>
             <dt>Text to speech</dt>
@@ -384,6 +391,17 @@ function CallDetailPanel({ call, onClose }: { call: CallDetail; onClose: () => v
             <dd>
               {call.tool_calls} / {call.errors}
             </dd>
+            {call.transfer?.requested ? (
+              <>
+                <dt>Handoff</dt>
+                <dd className="small">
+                  {call.transfer.delivered ?? 0} of {call.transfer.requested} delivered with summary
+                  {call.transfer.live_attempts
+                    ? ` · live transfer ${call.transfer.live_ok ? "connected" : "failed, fell back to callback"}`
+                    : ""}
+                </dd>
+              </>
+            ) : null}
           </dl>
         </div>
         <div>

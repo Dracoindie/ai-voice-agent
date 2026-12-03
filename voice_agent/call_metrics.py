@@ -55,6 +55,11 @@ class CallRecorder:
         self._usage: Any = None
         self.kb_prefetch_hits = 0
         self.router: Any = None  # RouterLLM, when fast/strong routing is on
+        # handoffs to staff: every request, how it was delivered, and live SIP transfers
+        self.transfer = {"requested": 0, "delivered": 0, "failed": 0,
+                         "live_attempts": 0, "live_ok": 0, "live_fallbacks": 0}
+        # conversation history left out of LLM calls to save input tokens (estimate, ~4 chars/token)
+        self.history_trimmed_tokens = 0
 
     # ------------------------------------------------------------- events
     def attach(self, session: Any) -> None:
@@ -121,11 +126,27 @@ class CallRecorder:
     def record_action(self, action: str, **details: Any) -> None:
         self.actions.append({"action": action, "t": round(time.monotonic() - self._t0, 2), **details})
 
+    def record_transfer(self, event: str) -> None:
+        """event: requested | delivered (ticket with summary created) | failed (no ticket) |
+        live_attempt | live_ok | live_fallback (SIP transfer failed, callback ticket instead)."""
+        key = {"live_attempt": "live_attempts", "live_fallback": "live_fallbacks"}.get(event, event)
+        self.transfer[key] = self.transfer.get(key, 0) + 1
+
+    def transfer_summary(self) -> dict[str, Any]:
+        t = dict(self.transfer)
+        # a handoff succeeds when the caller reached staff or got a callback ticket with the
+        # summary; a live transfer that fell back to a callback still counts as delivered
+        t["success_rate"] = round(t["delivered"] / t["requested"], 3) if t["requested"] else None
+        t["live_success_rate"] = round(t["live_ok"] / t["live_attempts"], 3) if t["live_attempts"] else None
+        return t
+
     # ------------------------------------------------------------ summary
     def usage_and_cost(self, usage: Any = None) -> tuple[dict[str, Any], dict[str, Any]]:
         usage = usage or self._usage
         u = {"stt_audio_s": 0.0, "llm_input_tokens": 0, "llm_cached_tokens": 0, "llm_output_tokens": 0, "tts_characters": 0, "tts_audio_s": 0.0}
         cost = {"stt_usd": 0.0, "llm_usd": 0.0, "tts_usd": 0.0}
+        savings = {"llm_cache_usd": 0.0, "history_trim_usd": 0.0}
+        strong_model = (self.models or {}).get("llm", "")
         for mu in getattr(usage, "model_usage", None) or []:
             kind = getattr(mu, "type", "")
             provider = getattr(mu, "provider", "") or ""
@@ -137,7 +158,8 @@ class CallRecorder:
                 u["llm_input_tokens"] += mu.input_tokens
                 u["llm_cached_tokens"] += mu.input_cached_tokens
                 u["llm_output_tokens"] += mu.output_tokens
-                cost["llm_usd"] += pricing.llm_cost(provider, model, mu.input_tokens, mu.output_tokens)
+                cost["llm_usd"] += pricing.llm_cost(provider, model, mu.input_tokens, mu.output_tokens, mu.input_cached_tokens)
+                savings["llm_cache_usd"] += pricing.llm_cache_savings(model, mu.input_cached_tokens)
             elif kind == "tts_usage":
                 u["tts_characters"] += mu.characters_count
                 u["tts_audio_s"] += mu.audio_duration
@@ -148,6 +170,10 @@ class CallRecorder:
         cost["total_usd"] = round(sum(cost.values()), 6)
         cost["per_minute_usd"] = round(cost["total_usd"] / duration_min, 6) if duration_min > 0 else None
         u = {k: round(v, 2) if isinstance(v, float) else v for k, v in u.items()}
+        u["llm_history_trimmed_tokens"] = self.history_trimmed_tokens
+        u["llm_cached_ratio"] = round(u["llm_cached_tokens"] / u["llm_input_tokens"], 3) if u["llm_input_tokens"] else None
+        savings["history_trim_usd"] = self.history_trimmed_tokens / 1e6 * pricing.llm_input_price(strong_model)
+        cost["savings"] = {k: round(v, 6) for k, v in savings.items()}
         return u, cost
 
     def outcome(self) -> str:
@@ -197,6 +223,7 @@ class CallRecorder:
             "models": self.models,
             "routing": dict(self.router.counts) if self.router is not None else {},
             "kb_prefetch_hits": self.kb_prefetch_hits,
+            "transfer": self.transfer_summary(),
             "actions": self.actions,
             "turn_metrics": self.turns,
             "transcript": [{**t, "text": self.redactor(t["text"])} for t in self.transcript],
