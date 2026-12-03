@@ -51,6 +51,7 @@ jobs:
       - run: docker build -t asha .
       - run: |
           docker run -d --name asha -p 7860:7860 asha
-          for i in $(seq 1 60); do curl -fs localhost:7860/health && break; sleep 1; done
-          curl -fs localhost:7860/health
-          docker logs asha | tail -20
+          for i in $(seq 1 90); do curl -fs http://127.0.0.1:7860/health && break; sleep 1; done
+          curl -fsS http://127.0.0.1:7860/health
+      - if: always()
+        run: docker ps -a && docker logs asha 2>&1 | tail -60
