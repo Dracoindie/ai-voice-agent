@@ -30,19 +30,19 @@ The simulated column runs in CI on every push. The live column is filled in from
 |---|---|---|---|---|
 | Task completion (main scenarios) | ≥ 85% | 100% (10 / 10) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [simulation-report.md](docs/simulation-report.md) |
 | False booking confirmations | 0 | 0 | _pending: make test calls, then run `python scripts/perf_report.py`_ | [simulator checks](simulator/scenarios.py), [demo_failure.py](scripts/demo_failure.py) |
-| Unsupported hallucinations (questions outside the KB) | ≤ 2% | 0% (14 / 14 out-of-scope questions refused), 0 ungrounded answers | checked offline: real calls have no answer key | [tests/test_kb.py](tests/test_kb.py), [out_of_scope.json](tests/regressions/out_of_scope.json) |
+| Unsupported hallucinations (questions outside the KB) | ≤ 2% | 0% (15 / 15 out-of-scope questions refused), 0 ungrounded answers | checked offline: real calls have no answer key | [tests/test_kb.py](tests/test_kb.py), [out_of_scope.json](tests/regressions/out_of_scope.json) |
 | P95 turn latency (end of turn to first audio) | ≤ 2.0 s | needs audio: measured on real calls | _pending: make test calls, then run `python scripts/perf_report.py`_ | [performance-report.md](docs/performance-report.md) |
 | Transfer success (valid attempts with a summary) | ≥ 98% | 100% (1 / 1) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [test_agent.py](tests/test_agent.py) handoff tests, dashboard **Transfers** tile |
 | Cost per successfully resolved call | lowest | $0.0522 (cost model) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [performance-report.md](docs/performance-report.md) |
 
-_Live column from 0 completed call(s) in the local database, updated 03 Dec 2026, 09:15 by `python scripts/perf_report.py`._
+_Live column from 0 completed call(s) in the local database, updated 03 Dec 2026, 21:36 by `python scripts/perf_report.py`._
 <!-- results:end -->
 
 ## How it meets the challenge
 
 | Requirement | Where |
 |---|---|
-| Answers only from an approved knowledge base, refuses the rest | `knowledge_base/*.md` searched with BM25 before every LLM call; `found: false` means Asha says she doesn't know and offers the front desk. 19 answer regressions and 14 refusal checks run in CI ([tests/test_kb.py](tests/test_kb.py)). |
+| Answers only from an approved knowledge base, refuses the rest | `knowledge_base/*.md` searched with BM25 before every LLM call; `found: false` means Asha says she doesn't know and offers the front desk. 19 answer regressions and 15 refusal checks run in CI ([tests/test_kb.py](tests/test_kb.py)). |
 | At least 3 workflows with persistence | Book, reschedule, cancel, check bookings, human handoff, all stored in SQLite. |
 | Verify identity before changes, confirm destructive actions, no false success | `verify_caller` (phone **and** name), `caller_confirmed` required on every write, read-back from the database before `confirmed_by_database: true`. Enforced in code, not only in the prompt ([voice_agent/receptionist.py](voice_agent/receptionist.py)). |
 | Human handoff with summary and a fallback | `transfer_to_human`: live SIP transfer on phone calls when staff are online, staff notification on web calls, a callback ticket with summary when nobody is free. Staff toggle and tickets on the dashboard. |
@@ -52,7 +52,7 @@ _Live column from 0 completed call(s) in the local database, updated 03 Dec 2026
 | Observability | Per-turn latency breakdown, tokens, audio seconds, TTS characters, cost per call and per resolved call, transfer success rate (attempts, live transfers, fallbacks), cached and trimmed tokens with their savings, routing counts, redacted transcripts and logs. |
 | MCP | MCP server at `/mcp/` with knowledge, doctor and slot tools plus `verify_caller`, `book_appointment`, `reschedule_appointment` and `cancel_appointment` (same identity, confirmation, idempotency and read-back guardrails). The agent loads its knowledge tools from it with LiveKit's `MCPToolset` (falls back to built-in tools). |
 | Fast LLM plus a stronger one, with routing | [voice_agent/routing.py](voice_agent/routing.py): knowledge turns to GPT-OSS 20B, anything transactional to GPT-OSS 120B. |
-| Simulated caller suite (10 scenarios) | [simulator/](simulator/): `python -m simulator` (also in CI) and `--live` with real models. Report: [docs/simulation-report.md](docs/simulation-report.md). |
+| Simulated caller suite (10 scenarios) | [simulator/](simulator/): `python -m simulator` (also in CI) and `--live` with real models. Reports: [scripted](docs/simulation-report.md) and [live with the Groq models](docs/simulation-report-live.md) (10/10, 0 false confirmations). |
 | Failure and recovery demo | [scripts/demo_failure.py](scripts/demo_failure.py) |
 | Performance and cost report | `python scripts/perf_report.py` writes [docs/performance-report.md](docs/performance-report.md) |
 | Architecture with latency and cost optimisations | [docs/architecture.md](docs/architecture.md) |
@@ -148,7 +148,7 @@ Keep the dashboard (http://localhost:3000/dashboard) open on a second screen. Th
 10. **Self-improvement.** Open **Improve**, press **Propose fixes**, write an answer for the MRI theme (for example "We don't do MRI scans at the clinic. Our doctors can refer you to a diagnostic centre."), **Validate**, enter your name, **Approve and deploy**. Call again and ask about MRI: she now answers. Then **Roll back** to show the previous version comes back.
 11. **End the call** and open it on the dashboard: per-turn latency, fast/strong model calls, cost breakdown and the redacted transcript.
 
-Talking points: cost per resolved call and p95 latency from the KPI cards, 10/10 simulated scenarios with 0 false confirmations, and 151 tests (`pytest`).
+Talking points: cost per resolved call and p95 latency from the KPI cards, 10/10 simulated scenarios with 0 false confirmations, and 176 tests (`pytest`).
 
 ## The dashboard
 
@@ -180,7 +180,7 @@ The same agent answers real phone calls through LiveKit SIP and a Twilio number.
 
 ```bash
 source .venv/bin/activate                 # Windows: .venv\Scripts\activate
-pytest                                    # 151 tests, about 15 seconds, no keys or network needed
+pytest                                    # 176 tests, about a minute, no keys or network needed
 python -m simulator                       # the 10 challenge scenarios -> docs/simulation-report.md
 python -m simulator --live --only 1 3 9   # same checks with the real Groq models (uses your Groq quota)
 python scripts/demo_failure.py            # timeout, outage and recovery demo

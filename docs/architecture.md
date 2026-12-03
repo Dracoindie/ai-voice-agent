@@ -111,7 +111,7 @@ The headline metric is **cost per successfully resolved call**: total cost of al
 
 ## Testing
 
-- `pytest`: 151 tests, no keys or network. They cover scheduling rules, concurrency, encryption, auth, PII redaction, the knowledge base and its regressions, idempotent retries with real client timeouts, fault injection, handoffs, the MCP server (including its booking guardrails) and client, transfer tracking, history trimming, the improvement loop end to end, routing, and full agent conversations with a scripted LLM.
+- `pytest`: 176 tests, no keys or network. They cover scheduling rules, concurrency, encryption, auth, PII redaction, the knowledge base and its regressions, idempotent retries with real client timeouts, fault injection, handoffs, the MCP server (including its booking guardrails) and client, transfer tracking, history trimming, the improvement loop end to end, routing, and full agent conversations with a scripted LLM.
 - `python -m simulator`: the 10 challenge scenarios with database and transcript checks; `--live` runs them with the real Groq models.
 - `python scripts/demo_failure.py`: timeout after commit, outage and recovery, with no false confirmation and no duplicate booking.
 

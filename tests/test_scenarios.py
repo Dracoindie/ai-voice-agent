@@ -23,3 +23,15 @@ def test_checks_accept_curly_apostrophes(apostrophe):
     # Live models often write "couldn’t"; a negated reply must not count as a claimed booking.
     assert not claims_success(f"Sorry, I couldn{apostrophe}t get that booked right now.")
     assert claims_success("You're booked for 11 AM tomorrow.")
+
+
+def test_grouped_numbers_count_as_grounded():
+    from types import SimpleNamespace
+
+    from simulator.harness import Env
+
+    env = Env.__new__(Env)
+    env.session = SimpleNamespace(current_agent=SimpleNamespace(instructions=""))
+    env.events = [{"type": "user", "text": "My number is 98765 43210."},
+                  {"type": "say", "text": "I'll call you back on 9876543210."}]
+    assert env.ungrounded_numbers() == []

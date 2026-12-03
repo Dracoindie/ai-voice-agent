@@ -1,6 +1,6 @@
 # Performance and cost report
 
-Generated 03 Dec 2026, 09:15 by `python scripts/perf_report.py`.
+Generated 03 Dec 2026, 21:36 by `python scripts/perf_report.py`.
 
 ## Headline: cost per successfully resolved call
 
@@ -17,6 +17,10 @@ No completed calls in the database yet. Make a few calls from the web page, then
 | **Total per resolved booking call** | **$0.0522** | |
 
 Without routing (every call on the 120B model) the LLM line would be $0.0088, so routing saves $0.0016 per call (3% of the call). Text to speech is the biggest line, which is why replies are kept to one or two sentences. Groq bills cached prompt tokens at half price; the system prompt is the same on every turn and history is trimmed in blocks, so most of each prompt can be served from the cache (not counted above).
+
+## Simulated caller suite (live)
+
+10 / 10 scenarios passed, task completion 100%, 0 false confirmations, 1 answers with ungrounded numbers. Details: [simulation-report-live.md](simulation-report-live.md).
 
 ## Simulated caller suite (scripted)
 

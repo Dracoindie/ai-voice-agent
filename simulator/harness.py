@@ -124,6 +124,8 @@ class Env:
             + [e.get("output", "") for e in self.events if e["type"] == "output"]
         )
         known = set(_NUMBER.findall(grounding))
+        # "98765 43210" from the caller may be repeated as "9876543210"
+        known |= set(_NUMBER.findall(re.sub(r"(?<=\d)[ \-](?=\d)", "", grounding)))
         bad = []
         for line in self.agent_lines:
             for n in _NUMBER.findall(line):
