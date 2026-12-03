@@ -10,12 +10,17 @@ pids=()
 cleanup() { echo; echo "Stopping..."; kill "${pids[@]}" 2>/dev/null || true; wait 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
-echo "==> Clinic API     http://localhost:8000  (docs at /docs)"
-uvicorn clinic_api.main:app --port 8000 --log-level warning &
+# The API port comes from API_BASE_URL in .env (default http://localhost:8000),
+# and the web app is pointed at the same URL.
+API_URL=$(python -c "from shared.config import get_settings; print(get_settings().api_base_url)" | tail -n 1)
+API_PORT=$(python -c "import sys; from urllib.parse import urlparse; u = urlparse(sys.argv[1]); print(u.port or (443 if u.scheme == 'https' else 80))" "$API_URL")
+
+echo "==> Clinic API     $API_URL  (docs at /docs)"
+uvicorn clinic_api.main:app --port "$API_PORT" --log-level warning &
 pids+=($!)
 
 for _ in $(seq 1 40); do
-  curl -fs http://localhost:8000/health >/dev/null 2>&1 && break
+  curl -fs "$API_URL/health" >/dev/null 2>&1 && break
   sleep 0.5
 done
 
@@ -24,7 +29,7 @@ python -m voice_agent dev &
 pids+=($!)
 
 echo "==> Web app        http://localhost:3000"
-(cd frontend && npm run dev --silent) &
+(cd frontend && NEXT_PUBLIC_API_URL="$API_URL" npm run dev --silent) &
 pids+=($!)
 
 wait

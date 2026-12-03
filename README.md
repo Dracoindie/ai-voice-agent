@@ -202,5 +202,6 @@ docs/              architecture, reports, telephony, integrations, security
 | "MCP server unavailable" in the agent log | The agent couldn't reach `http://localhost:8000/mcp/` and is using its built-in tools instead (same answers). Check the API is running, or set `USE_MCP=false` to hide the message. |
 | `ModuleNotFoundError: mcp` after `git pull` | Run the pip install line under "Already set up before?" above. |
 | Undo an approved knowledge-base change | Improve page > Versions > **Roll back**. |
+| Port 8000 is used by another app | Set `API_BASE_URL=http://localhost:8001` (any free port) in `.env`. The dev scripts start the API on that port and point the web app and the agent at it. |
 | Want a clean database | Stop the API and delete `data/clinic.db`. Demo patients are re-created on the next start. |
 | PowerShell blocks scripts | Use `powershell -ExecutionPolicy Bypass -File scripts\dev.ps1` exactly as shown. |

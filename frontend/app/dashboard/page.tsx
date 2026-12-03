@@ -5,6 +5,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 
 import LatencyChart from "@/components/LatencyChart";
 import {
+  API_URL,
   ApiError,
   apiGet,
   apiSend,
@@ -64,7 +65,7 @@ function Dashboard() {
       setUpdated(new Date());
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) setNeedsToken(true);
-      else setError("Can't reach the clinic API. Is it running on port 8000?");
+      else setError(`Can't reach the clinic API at ${API_URL}. Is it running?`);
     }
   }, []);
 
