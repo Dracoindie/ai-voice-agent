@@ -2,7 +2,7 @@
 
 Asha answers the phone (or a browser call) for a medical clinic. She checks doctors' availability, books, reschedules and cancels appointments, and answers questions **only from an approved knowledge base**, in **English, Hindi and Hinglish**, with natural turn-taking and barge-in. She verifies callers before touching their bookings, never says "booked" unless the database confirms it, and hands over to staff with a summary (or books a callback when nobody is free). A dashboard shows every booking, handoff and call's latency and **cost per resolved call**, and an **Improve** page turns unanswered questions into knowledge-base fixes that staff validate, approve and can roll back.
 
-Everything runs on free tiers: **LiveKit Agents** (voice pipeline), **Deepgram Nova-3** (speech to text), **Groq** Llama 3.1 8B for simple turns and Llama 3.3 70B for bookings, **Cartesia Sonic** or **ElevenLabs Flash** (speech), **FastAPI + SQLite** (clinic data), an **MCP server** for clinic tools, and **Next.js** (call page, dashboard, Improve page).
+Everything runs on free tiers: **LiveKit Agents** (voice pipeline), **Deepgram Nova-3** (speech to text), **Groq** GPT-OSS 20B for simple turns and GPT-OSS 120B for bookings, **Cartesia Sonic** or **ElevenLabs Flash** (speech), **FastAPI + SQLite** (clinic data), an **MCP server** for clinic tools, and **Next.js** (call page, dashboard, Improve page).
 
 Architecture, latency and cost choices: [docs/architecture.md](docs/architecture.md). Results: [docs/simulation-report.md](docs/simulation-report.md) and [docs/performance-report.md](docs/performance-report.md).
 
@@ -12,7 +12,7 @@ flowchart LR
     P[Phone caller<br/>optional Twilio SIP] -- SIP --> LK
     LK <--> A[Voice agent<br/>LiveKit Agents]
     A -- streaming audio --> D[Deepgram Nova-3<br/>EN + HI]
-    A -- prompt + tools --> G[Groq: 8B for knowledge turns<br/>70B for bookings]
+    A -- prompt + tools --> G[Groq: GPT-OSS 20B for knowledge turns<br/>GPT-OSS 120B for bookings]
     A -- text --> T[Cartesia Sonic-3<br/>fallback: ElevenLabs, Deepgram Aura]
     A -- REST + agent key --> API[Clinic API<br/>FastAPI + SQLite]
     A -- MCP tools --> API
@@ -34,7 +34,7 @@ flowchart LR
 | Block access to other customers' information | Generic errors, verified-references-only, a locked verification after 3 failures. Scenario 10. |
 | Observability | Per-turn latency breakdown, tokens, audio seconds, TTS characters, cost per call and per resolved call, routing counts, redacted transcripts and logs. |
 | MCP | MCP server at `/mcp/`; the agent loads its knowledge tools from it with LiveKit's `MCPToolset` (falls back to built-in tools). |
-| Fast LLM plus a stronger one, with routing | [voice_agent/routing.py](voice_agent/routing.py): knowledge turns to Llama 3.1 8B, anything transactional to Llama 3.3 70B. |
+| Fast LLM plus a stronger one, with routing | [voice_agent/routing.py](voice_agent/routing.py): knowledge turns to GPT-OSS 20B, anything transactional to GPT-OSS 120B. |
 | Simulated caller suite (10 scenarios) | [simulator/](simulator/): `python -m simulator` (also in CI) and `--live` with real models. Report: [docs/simulation-report.md](docs/simulation-report.md). |
 | Failure and recovery demo | [scripts/demo_failure.py](scripts/demo_failure.py) |
 | Performance and cost report | `python scripts/perf_report.py` writes [docs/performance-report.md](docs/performance-report.md) |
@@ -172,7 +172,7 @@ cd frontend && npm run build
 
 The tests cover booking rules, double booking under concurrency, date parsing, encryption at rest, auth, PII redaction, cost and latency math, provider fallbacks, the knowledge base and its regressions, idempotent retries with real client timeouts, fault injection, handoffs, the MCP server and client, the improvement loop from proposal to rollback, routing, and **full agent conversations**: the real agent, tools and API with a scripted LLM in place of Groq.
 
-The simulator runs each scenario against the real prompt, tools, API and a throwaway database, then checks the database and what Asha said: bookings exist (or don't), no false confirmations, every number she said appears in what she was given, other patients' details never reach the caller or the LLM. A full `--live` run uses roughly 100K Groq tokens, which is about the free tier's daily limit for the 70B model, so run a few scenarios at a time.
+The simulator runs each scenario against the real prompt, tools, API and a throwaway database, then checks the database and what Asha said: bookings exist (or don't), no false confirmations, every number she said appears in what she was given, other patients' details never reach the caller or the LLM. A full `--live` run uses roughly 100K Groq tokens, a large share of the free tier's daily limit, so run a few scenarios at a time.
 
 ## Project layout
 
@@ -198,7 +198,7 @@ docs/              architecture, reports, telephony, integrations, security
 | Call connects but Asha never speaks | The voice agent isn't running or its keys are wrong. Check the agent's terminal output and run `scripts/check_keys.py`. |
 | "Can't reach the clinic API" on the dashboard | The API isn't running on port 8000. If you changed the port, set `NEXT_PUBLIC_API_URL` in `frontend/.env.local`. |
 | Microphone permission denied | Allow the mic for localhost in the browser's site settings. Use http://localhost:3000 (not an IP address), because browsers only allow the mic on localhost or HTTPS. |
-| Groq rate limit (429) | The free tier has per-minute and per-day token limits (the 70B model has the tightest). Routing already sends simple turns to the 8B model, and Asha switches to it automatically when the 70B is limited. For a long demo day, avoid `--live` simulator runs beforehand, or create a second key. |
+| Groq rate limit (429) | The free tier has per-minute and per-day token limits Routing already sends simple turns to the 20B model, and Asha switches to it automatically when the 120B is limited. For a long demo day, avoid `--live` simulator runs beforehand, or create a second key. |
 | "MCP server unavailable" in the agent log | The agent couldn't reach `http://localhost:8000/mcp/` and is using its built-in tools instead (same answers). Check the API is running, or set `USE_MCP=false` to hide the message. |
 | `ModuleNotFoundError: mcp` after `git pull` | Run the pip install line under "Already set up before?" above. |
 | Undo an approved knowledge-base change | Improve page > Versions > **Roll back**. |

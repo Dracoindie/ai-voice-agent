@@ -52,14 +52,16 @@ class Settings:
         default_factory=lambda: _env("ELEVEN_API_KEY") or _env("ELEVENLABS_API_KEY")
     )
 
-    groq_model: str = field(default_factory=lambda: _env("GROQ_MODEL", "llama-3.3-70b-versatile"))
+    # Groq retired the Llama 3.x models for free and developer accounts in August 2026;
+    # the GPT-OSS models are its named replacements and support tool calling.
+    groq_model: str = field(default_factory=lambda: _env("GROQ_MODEL", "openai/gpt-oss-120b"))
     groq_fallback_model: str = field(
-        default_factory=lambda: _env("GROQ_FALLBACK_MODEL", "llama-3.1-8b-instant")
+        default_factory=lambda: _env("GROQ_FALLBACK_MODEL", "openai/gpt-oss-20b")
     )
     # Routing: "auto" sends simple knowledge-base turns to the fast model and anything
     # that may change a booking to the strong one; "off" always uses GROQ_MODEL.
     llm_routing: str = field(default_factory=lambda: _env("LLM_ROUTING", "auto").lower())
-    groq_fast_model: str = field(default_factory=lambda: _env("GROQ_FAST_MODEL", "llama-3.1-8b-instant"))
+    groq_fast_model: str = field(default_factory=lambda: _env("GROQ_FAST_MODEL", "openai/gpt-oss-20b"))
     stt_language: str = field(default_factory=lambda: _env("DEEPGRAM_LANGUAGE", "multi"))
     stt_model: str = field(default_factory=lambda: _env("DEEPGRAM_MODEL", "nova-3"))
     tts_provider: str = field(default_factory=lambda: _env("TTS_PROVIDER", "cartesia").lower())

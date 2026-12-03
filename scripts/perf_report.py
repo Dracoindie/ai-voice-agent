@@ -73,10 +73,10 @@ def false_confirmations(call: dict) -> bool:
 def cost_model() -> list[str]:
     """Expected cost of a typical 2 minute booking call, from the price table."""
     minutes, llm_calls, tokens_in, tokens_out, tts_chars = 2.0, 8, 3200, 60, 700
-    fast_share = 3 / 8  # small talk and knowledge-base answers go to the 8B model
+    fast_share = 3 / 8  # small talk and knowledge-base answers go to the 20B model
     stt = minutes * pricing.price("deepgram_stt_multi_per_min")
-    strong_in, strong_out = pricing.price("groq_llama-3.3-70b-versatile_in"), pricing.price("groq_llama-3.3-70b-versatile_out")
-    fast_in, fast_out = pricing.price("groq_llama-3.1-8b-instant_in"), pricing.price("groq_llama-3.1-8b-instant_out")
+    strong_in, strong_out = pricing.price("groq_openai/gpt-oss-120b_in"), pricing.price("groq_openai/gpt-oss-120b_out")
+    fast_in, fast_out = pricing.price("groq_openai/gpt-oss-20b_in"), pricing.price("groq_openai/gpt-oss-20b_out")
     llm_strong_only = llm_calls * (tokens_in * strong_in + tokens_out * strong_out) / 1e6
     llm_routed = llm_calls * ((1 - fast_share) * (tokens_in * strong_in + tokens_out * strong_out)
                               + fast_share * (tokens_in * fast_in + tokens_out * fast_out)) / 1e6
@@ -85,7 +85,7 @@ def cost_model() -> list[str]:
     total = stt + llm_routed + tts + transport
     rows = [
         ("Speech to text (Deepgram Nova-3, multilingual, 2 min)", stt),
-        (f"LLM, routed ({llm_calls} calls x ~{tokens_in} input tokens, {fast_share:.0%} on the 8B model)", llm_routed),
+        (f"LLM, routed ({llm_calls} calls x ~{tokens_in} input tokens, {fast_share:.0%} on the 20B model)", llm_routed),
         (f"Text to speech (Cartesia Sonic, ~{tts_chars} characters)", tts),
         ("LiveKit transport (free tier)", transport),
     ]
@@ -95,11 +95,10 @@ def cost_model() -> list[str]:
         *[f"| {name} | {fmt_usd(v)} | {v / total:.0%} |" for name, v in rows],
         f"| **Total per resolved booking call** | **{fmt_usd(total)}** | |",
         "",
-        f"Without routing (every call on the 70B model) the LLM line would be {fmt_usd(llm_strong_only)}, "
+        f"Without routing (every call on the 120B model) the LLM line would be {fmt_usd(llm_strong_only)}, "
         f"so routing saves {fmt_usd(llm_strong_only - llm_routed)} per call "
         f"({(llm_strong_only - llm_routed) / (total + llm_strong_only - llm_routed):.0%} of the call). "
-        "Text to speech is the biggest line, which is why replies are kept to one or two sentences and "
-        "the token limit per reply is 300.",
+        "Text to speech is the biggest line, which is why replies are kept to one or two sentences.",
     ]
     return lines
 

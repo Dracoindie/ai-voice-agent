@@ -68,10 +68,18 @@ async def main() -> int:
                     raise RuntimeError("key rejected")
                 r.raise_for_status()
                 ids = {m["id"] for m in r.json().get("data", [])}
-                missing = [m for m in (s.groq_model, s.groq_fallback_model) if m and m not in ids]
+                wanted = [s.groq_model, s.groq_fallback_model]
+                if s.llm_routing == "auto":
+                    wanted.append(s.groq_fast_model)
+                missing = [m for m in dict.fromkeys(wanted) if m and m not in ids]
                 if missing:
-                    raise RuntimeError(f"model(s) not available on Groq: {', '.join(missing)}; set GROQ_MODEL in .env")
-                return s.groq_model
+                    chat = sorted(i for i in ids if not any(x in i for x in ("whisper", "guard", "orpheus", "tts")))
+                    raise RuntimeError(
+                        f"model(s) not available on Groq: {', '.join(missing)}. Available: {', '.join(chat) or 'none'}. "
+                        "Remove GROQ_MODEL / GROQ_FAST_MODEL / GROQ_FALLBACK_MODEL from .env to use the defaults, "
+                        "or set them to one of the available models"
+                    )
+                return ", ".join(dict.fromkeys(m for m in wanted if m))
             results.append(await check("Groq", groq()))
         else:
             print(f"  {FAIL:>4}  Groq - set GROQ_API_KEY"); results.append(False)
@@ -82,8 +90,14 @@ async def main() -> int:
         else:
             print(f"  {SKIP:>4}  Cartesia - no CARTESIA_API_KEY")
         if s.elevenlabs_api_key:
-            tts_ok.append(await check("ElevenLabs", http_ok(c, "GET", "https://api.elevenlabs.io/v1/user/subscription",
-                                                             headers={"xi-api-key": s.elevenlabs_api_key})))
+            # Optional backup voice: a bad key is a warning, not a failure.
+            try:
+                await http_ok(c, "GET", "https://api.elevenlabs.io/v1/user/subscription",
+                              headers={"xi-api-key": s.elevenlabs_api_key})
+                print(f"  {OK:>4}  ElevenLabs")
+                tts_ok.append(True)
+            except Exception as e:
+                print(f"  {SKIP:>4}  ElevenLabs (optional) - {e}. Clear ELEVEN_API_KEY in .env if you don't use it")
         else:
             print(f"  {SKIP:>4}  ElevenLabs - no ELEVEN_API_KEY")
         if not tts_ok:

@@ -1,6 +1,6 @@
 # Performance and cost report
 
-Generated 03 Dec 2026, 05:23 by `python scripts/perf_report.py`.
+Generated 03 Dec 2026, 07:05 by `python scripts/perf_report.py`.
 
 ## Headline: cost per successfully resolved call
 
@@ -10,13 +10,13 @@ No completed calls in the database yet. Make a few calls from the web page, then
 
 | Component | Cost | Share |
 |---|---|---|
-| Speech to text (Deepgram Nova-3, multilingual, 2 min) | $0.0184 | 33% |
-| LLM, routed (8 calls x ~3200 input tokens, 38% on the 8B model) | $0.0102 | 18% |
-| Text to speech (Cartesia Sonic, ~700 characters) | $0.0266 | 48% |
+| Speech to text (Deepgram Nova-3, multilingual, 2 min) | $0.0184 | 35% |
+| LLM, routed (8 calls x ~3200 input tokens, 38% on the 20B model) | $0.0072 | 14% |
+| Text to speech (Cartesia Sonic, ~700 characters) | $0.0266 | 51% |
 | LiveKit transport (free tier) | $0.0000 | 0% |
-| **Total per resolved booking call** | **$0.0552** | |
+| **Total per resolved booking call** | **$0.0522** | |
 
-Without routing (every call on the 70B model) the LLM line would be $0.0155, so routing saves $0.0053 per call (9% of the call). Text to speech is the biggest line, which is why replies are kept to one or two sentences and the token limit per reply is 300.
+Without routing (every call on the 120B model) the LLM line would be $0.0088, so routing saves $0.0016 per call (3% of the call). Text to speech is the biggest line, which is why replies are kept to one or two sentences.
 
 ## Simulated caller suite (scripted)
 

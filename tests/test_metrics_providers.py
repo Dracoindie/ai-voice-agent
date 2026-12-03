@@ -84,7 +84,7 @@ def test_provider_stack_builds_with_fallbacks():
     from voice_agent.routing import RouterLLM
 
     routed = build_stack(s, "en", choose=lambda ctx: "fast")
-    assert isinstance(routed.llm, RouterLLM) and routed.models["llm_fast"] == "groq/llama-3.1-8b-instant"
+    assert isinstance(routed.llm, RouterLLM) and routed.models["llm_fast"] == "groq/openai/gpt-oss-20b"
     assert isinstance(build_stack(_settings(deepgram_api_key="dg", groq_api_key="gq", cartesia_api_key="ca",
                                             llm_routing="off"), "en", choose=lambda ctx: "fast").llm, llm.FallbackAdapter)
 

@@ -85,16 +85,24 @@ def build_llm(s: Settings, choose: Callable[[Any], str] | None = None) -> lk_llm
     LLM_ROUTING=auto and a route chooser is given."""
     from livekit.plugins import groq
 
-    common = dict(api_key=s.groq_api_key, temperature=0.3, parallel_tool_calls=False, max_completion_tokens=300)
-    primary = groq.LLM(model=s.groq_model, **common)
+    def make(model: str) -> lk_llm.LLM:
+        if model.startswith("openai/gpt-oss"):
+            # Reasoning models: low reasoning effort keeps latency down, and the
+            # completion budget must cover the (short) reasoning plus the reply.
+            return groq.LLM(model=model, api_key=s.groq_api_key, temperature=0.3,
+                            reasoning_effort="low", max_completion_tokens=1024)
+        return groq.LLM(model=model, api_key=s.groq_api_key, temperature=0.3,
+                        parallel_tool_calls=False, max_completion_tokens=300)
+
+    primary = make(s.groq_model)
     strong: lk_llm.LLM = primary
     if s.groq_fallback_model and s.groq_fallback_model != s.groq_model:
-        backup = groq.LLM(model=s.groq_fallback_model, **common)
+        backup = make(s.groq_fallback_model)
         strong = lk_llm.FallbackAdapter([primary, backup], attempt_timeout=6.0, retry_interval=0.2)
     if choose is not None and s.llm_routing == "auto" and s.groq_fast_model and s.groq_fast_model != s.groq_model:
         from .routing import RouterLLM
 
-        return RouterLLM(groq.LLM(model=s.groq_fast_model, **common), strong, choose)
+        return RouterLLM(make(s.groq_fast_model), strong, choose)
     return strong
 
 

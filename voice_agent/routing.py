@@ -1,9 +1,9 @@
 """Fast/strong model routing.
 
 Every turn goes to one of two models:
-- fast (Llama 3.1 8B): small talk and questions the approved knowledge base
+- fast (GPT-OSS 20B): small talk and questions the approved knowledge base
   already answered for this turn (the passages are injected before the LLM runs)
-- strong (Llama 3.3 70B with the 8B as failover): anything that may need a tool
+- strong (GPT-OSS 120B with the 20B as failover): anything that may need a tool
   or touches a booking, identity or a handoff
 
 The receptionist sets the route for each user turn in on_user_turn_completed;

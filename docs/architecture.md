@@ -13,8 +13,8 @@ flowchart LR
     A -->|audio| STT[Deepgram Nova-3<br/>EN + HI]
     A -->|text| TTS[Cartesia Sonic-3<br/>then ElevenLabs, Deepgram Aura]
     A --> R{Router}
-    R -->|knowledge turns| F[Groq Llama 3.1 8B]
-    R -->|booking turns| S[Groq Llama 3.3 70B<br/>failover 8B]
+    R -->|knowledge turns| F[Groq GPT-OSS 20B]
+    R -->|booking turns| S[Groq GPT-OSS 120B<br/>failover 20B]
     A -->|REST + agent key| API[Clinic API<br/>FastAPI + SQLite]
     A -->|MCP| MCP[/mcp: knowledge base,<br/>doctors, free slots/]
     MCP --- API
@@ -29,7 +29,7 @@ flowchart LR
 1. **Listening.** Audio streams to Deepgram (Nova-3 `multi`, so English, Hindi and Hinglish work in one call). LiveKit noise cancellation (BVC, or BVC Telephony on phone calls) removes background voices first.
 2. **End of turn.** Silero VAD plus LiveKit's multilingual turn detector decide the caller has finished. Barge-in is on: if the caller talks over Asha she stops; a cough or "hmm" that isn't speech resumes her.
 3. **Knowledge prefetch.** Before the LLM runs, the agent searches the approved knowledge base for the caller's words (BM25, under a millisecond). If an approved passage matches, it goes into the context, marked `[Approved knowledge base]`.
-4. **Routing.** If the turn is a knowledge question with passages attached and nothing booking-related is going on, the 8B model answers. Anything that might need a tool, a booking, verification or a handoff goes to the 70B model. When unsure, the router picks the 70B.
+4. **Routing.** If the turn is a knowledge question with passages attached and nothing booking-related is going on, the 20B model answers. Anything that might need a tool, a booking, verification or a handoff goes to the 120B model. When unsure, the router picks the 120B.
 5. **Tools.** The LLM calls tools on the clinic API. Every write is guarded in code (below), not only in the prompt.
 6. **Speaking.** The reply streams to TTS sentence by sentence. The voice language (English or Hindi) is chosen from the first 15 characters of the reply, without an extra LLM call.
 7. **Metrics.** LiveKit reports end-of-turn delay, transcription delay, LLM time to first token, TTS time to first byte and end-to-end latency for every turn. Tokens, audio seconds and characters are priced per call and stored with a redacted transcript.
@@ -77,26 +77,26 @@ The clinic API serves an MCP server at `/mcp` (streamable HTTP, protected by the
 
 | Optimisation | Effect |
 |---|---|
-| Groq LPU inference, streaming everywhere (STT, LLM, TTS) | First LLM tokens in roughly 150 to 300 ms; speech starts before the reply is complete. |
+| Groq LPU inference, streaming everywhere (STT, LLM, TTS) | First LLM tokens in a few hundred milliseconds; speech starts before the reply is complete. |
 | Knowledge prefetch into the context | Clinic questions are answered in one LLM pass instead of tool call, result, second pass (saves one LLM round trip, typically 300 to 600 ms). |
-| Fast model for knowledge turns | The 8B model has a lower time to first token than the 70B. |
+| Fast model for knowledge turns | The 20B model runs about twice as fast as the 120B on Groq. Both use low reasoning effort to keep the first token quick. |
 | Preemptive generation | The LLM starts while the turn detector is still confirming the end of speech; prefetch runs inside `llm_node`, so preemptive replies include the passages and stay valid. |
 | Tuned endpointing (0.4 to 2.5 s) and the multilingual turn detector | Short replies ("yes") end quickly without cutting people off mid-sentence. |
 | Fixed greeting with `session.say` | The first words need no LLM call. |
 | Language picked from the reply's first characters | No extra tool call to switch the Hindi voice. |
 | VAD and turn detector loaded once per worker | No model loading at call start. |
-| Short replies (1 to 2 sentences, 300 token cap) | Less TTS time and less audio to wait for. |
+| Short replies (1 to 2 sentences) | Less TTS time and less audio to wait for. |
 | Local SQLite and in-process BM25 | Tool calls and retrieval take milliseconds. |
 
 Target: p95 turn latency at or under 2 seconds. Measured per turn on the dashboard and in `docs/performance-report.md`.
 
 ## Cost optimisations
 
-The headline metric is **cost per successfully resolved call**: total cost of all calls divided by the calls that ended with a confirmed booking change or answered questions. A typical two minute booking call costs about **$0.055** at list prices (see the cost model in [performance-report.md](performance-report.md)); on free tiers the bill is $0.
+The headline metric is **cost per successfully resolved call**: total cost of all calls divided by the calls that ended with a confirmed booking change or answered questions. A typical two minute booking call costs about **$0.052** at list prices (see the cost model in [performance-report.md](performance-report.md)); on free tiers the bill is $0.
 
 | Optimisation | Effect |
 |---|---|
-| Routing knowledge turns to Llama 3.1 8B | The 8B model is about 12 times cheaper per token than the 70B. |
+| Routing knowledge turns to GPT-OSS 20B | The 20B model costs about half as much per token as the 120B. |
 | Knowledge prefetch | One LLM call per clinic question instead of two. |
 | Short spoken replies | Text to speech is the largest cost line, so fewer characters save the most. |
 | Retrieval with BM25, not an embedding API | No per-query embedding cost, deterministic and testable. |
