@@ -1,5 +1,20 @@
 "use client";
 
+import {
+  BookOpen,
+  CircleAlert,
+  CircleHelp,
+  ClipboardCheck,
+  GitBranch,
+  History,
+  Inbox,
+  Lightbulb,
+  Lock,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  UserRound,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -75,7 +90,12 @@ export default function ImprovePage() {
   if (needsToken) {
     return (
       <div className="card narrow">
-        <h1>Dashboard token</h1>
+        <h1 className="page-title">
+          <span className="page-icon" aria-hidden>
+            <Lock size={22} />
+          </span>
+          Dashboard token
+        </h1>
         <p className="muted">Enter the DASHBOARD_TOKEN from the server&apos;s .env.</p>
         <form
           onSubmit={(e) => {
@@ -99,14 +119,21 @@ export default function ImprovePage() {
     <div className="improve">
       <div className="dash-head">
         <div>
-          <h1>Improve Asha</h1>
-          <p className="muted small">
+          <h1 className="page-title">
+            <span className="page-icon" aria-hidden>
+              <Lightbulb size={22} />
+            </span>
+            Improve Asha
+          </h1>
+          <p className="muted small intro">
             Questions Asha couldn&apos;t answer and calls handed to staff are grouped into themes. Each fix is a
             knowledge-base entry plus a regression test. Nothing reaches callers until it passes validation and a
             named person approves it, and every approved change can be rolled back.
           </p>
         </div>
-        <span className="muted small">Knowledge base version v{data?.current_version ?? 0}</span>
+        <span className="muted small live-note">
+          <BookOpen size={14} aria-hidden /> Knowledge base version v{data?.current_version ?? 0}
+        </span>
       </div>
       <ol className="steps" aria-label="Process">
         <li className="done">1. Analyse failed and escalated calls</li>
@@ -117,21 +144,27 @@ export default function ImprovePage() {
         <li>6. Named approval deploys it</li>
         <li>7. Roll back any time</li>
       </ol>
-      {error && <p className="error">{error}</p>}
+      {error && (
+        <p className="error" role="alert">
+          <CircleAlert size={16} aria-hidden /> {error}
+        </p>
+      )}
 
       <div className="improve-grid">
         <div className="improve">
           <section className="card">
             <div className="dash-head">
-              <h2>Themes from failed and escalated calls</h2>
+              <h2>
+                <Sparkles size={18} className="icon-muted" aria-hidden /> Themes from failed and escalated calls
+              </h2>
               <button className="btn primary" disabled={busy || !data?.themes.length} onClick={() => act(() => apiSend("/api/improve/propose"))}>
-                Propose fixes
+                <Sparkles size={15} aria-hidden /> Propose fixes
               </button>
             </div>
             {!data?.themes.length ? (
-              <p className="muted">
-                No gaps yet. When a caller asks something the knowledge base doesn&apos;t cover, or a call is handed to
-                staff, it shows up here.
+              <p className="empty">
+                <Inbox size={18} aria-hidden style={{ flex: "none" }} /> No gaps yet. When a caller asks something the
+                knowledge base doesn&apos;t cover, or a call is handed to staff, it shows up here.
               </p>
             ) : (
               <div className="table-wrap">
@@ -164,9 +197,13 @@ export default function ImprovePage() {
           </section>
 
           <section className="card">
-            <h2>Proposals waiting for review</h2>
+            <h2>
+              <ClipboardCheck size={18} className="icon-muted" aria-hidden /> Proposals waiting for review
+            </h2>
             {open.length === 0 ? (
-              <p className="muted">Nothing to review.</p>
+              <p className="empty">
+                <Inbox size={18} aria-hidden /> Nothing to review.
+              </p>
             ) : (
               open.map((imp) => (
                 <ProposalCard key={`${imp.id}-${imp.updated_at}`} imp={imp} approver={approver} busy={busy} act={act} />
@@ -176,7 +213,9 @@ export default function ImprovePage() {
 
           {closed.length > 0 && (
             <section className="card">
-              <h2>History</h2>
+              <h2>
+                <History size={18} className="icon-muted" aria-hidden /> History
+              </h2>
               <div className="table-wrap">
                 <table>
                   <thead>
@@ -214,7 +253,9 @@ export default function ImprovePage() {
 
         <div className="improve">
           <section className="card">
-            <h2>Reviewer</h2>
+            <h2>
+              <UserRound size={18} className="icon-muted" aria-hidden /> Reviewer
+            </h2>
             <label className="field">
               Your name (recorded with every approval and rollback)
               <input value={approver} onChange={(e) => rememberApprover(e.target.value)} placeholder="e.g. Dr. Ananya Rao" />
@@ -222,7 +263,9 @@ export default function ImprovePage() {
           </section>
 
           <section className="card">
-            <h2>Versions</h2>
+            <h2>
+              <GitBranch size={18} className="icon-muted" aria-hidden /> Versions
+            </h2>
             {!data?.versions.length ? (
               <p className="muted small">A baseline snapshot is taken before the first approved change.</p>
             ) : (
@@ -230,7 +273,10 @@ export default function ImprovePage() {
                 {data.versions.map((v) => (
                   <li key={v.version}>
                     <div className="proposal-head">
-                      <strong>v{v.version}</strong>
+                      <strong className="version-tag">
+                        {v.version === data.current_version ? <ShieldCheck size={15} aria-hidden /> : null}v{v.version}
+                        {v.version === data.current_version ? <span className="pill approved">live</span> : null}
+                      </strong>
                       <span className="muted small">{fmtTime(v.at)}</span>
                     </div>
                     <span>{v.reason}</span>
@@ -243,7 +289,7 @@ export default function ImprovePage() {
                           title={approver.trim() ? "" : "Enter your name first"}
                           onClick={() => act(() => apiSend(`/api/improve/rollback/${v.version}`, { approver: approver.trim() }))}
                         >
-                          Roll back to v{v.version}
+                          <RotateCcw size={13} aria-hidden /> Roll back to v{v.version}
                         </button>
                       </div>
                     )}
@@ -254,7 +300,9 @@ export default function ImprovePage() {
           </section>
 
           <section className="card">
-            <h2>Recent unanswered questions</h2>
+            <h2>
+              <CircleHelp size={18} className="icon-muted" aria-hidden /> Recent unanswered questions
+            </h2>
             {!data?.gaps.length ? (
               <p className="muted small">None.</p>
             ) : (

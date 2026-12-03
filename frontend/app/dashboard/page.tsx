@@ -1,5 +1,21 @@
 "use client";
 
+import {
+  ArrowRightLeft,
+  CalendarDays,
+  CircleAlert,
+  CircleCheck,
+  CircleDollarSign,
+  Headset,
+  Inbox,
+  LayoutDashboard,
+  Lock,
+  PhoneCall,
+  PiggyBank,
+  Timer,
+  X,
+  type LucideIcon,
+} from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useState } from "react";
 
@@ -88,7 +104,12 @@ function Dashboard() {
   if (needsToken) {
     return (
       <div className="card narrow">
-        <h1>Dashboard token</h1>
+        <h1 className="page-title">
+          <span className="page-icon" aria-hidden>
+            <Lock size={22} />
+          </span>
+          Dashboard token
+        </h1>
         <p className="muted">This dashboard is protected. Enter the DASHBOARD_TOKEN from the server&apos;s .env.</p>
         <form
           onSubmit={(e) => {
@@ -111,36 +132,61 @@ function Dashboard() {
   return (
     <div className="dashboard">
       <div className="dash-head">
-        <h1>Dashboard</h1>
-        <span className="muted small">{updated ? `Updated ${updated.toLocaleTimeString()} · refreshes every 5 s` : "Loading…"}</span>
+        <h1 className="page-title">
+          <span className="page-icon" aria-hidden>
+            <LayoutDashboard size={22} />
+          </span>
+          Dashboard
+        </h1>
+        <span className="muted small live-note">
+          <span className="dot" aria-hidden />
+          {updated ? `Updated ${updated.toLocaleTimeString()} · refreshes every 5 s` : "Loading…"}
+        </span>
       </div>
-      {error && <p className="error">{error}</p>}
+      {error && (
+        <p className="error" role="alert">
+          <CircleAlert size={16} aria-hidden /> {error}
+        </p>
+      )}
 
       <div className="kpis">
         <Kpi
+          Icon={PhoneCall}
+          label="Calls handled"
+          value={String(stats?.calls_completed ?? "–")}
+          sub={`${stats?.calls_active ?? 0} live now · ${stats?.calls_escalated ?? 0} handed to staff`}
+        />
+        <Kpi
+          Icon={CircleDollarSign}
           label="Cost per resolved call"
           value={fmtUsd(stats?.cost_per_resolved_call_usd)}
           sub={`${stats?.calls_resolved ?? 0} resolved · avg ${fmtUsd(stats?.avg_cost_usd)} per call`}
           highlight
         />
-        <Kpi label="Calls handled" value={String(stats?.calls_completed ?? "–")} sub={`${stats?.calls_active ?? 0} live now · ${stats?.calls_escalated ?? 0} handed to staff`} />
-        <Kpi label="Task completion" value={fmtPct(stats?.task_completion_rate)} sub="calls that booked, changed or answered" />
         <Kpi
-          label="Response latency (p50)"
-          value={fmtMs(stats?.latency_ms.p50)}
-          sub={`p95 ${fmtMs(stats?.latency_ms.p95)} · ${stats?.latency_ms.samples ?? 0} turns`}
+          Icon={Timer}
+          tone="teal"
+          label="Response latency (p95)"
+          value={fmtMs(stats?.latency_ms.p95)}
+          sub={`p50 ${fmtMs(stats?.latency_ms.p50)} · ${stats?.latency_ms.samples ?? 0} turns · target 2 s`}
         />
         <Kpi
+          Icon={ArrowRightLeft}
+          tone="teal"
           label="Transfer success"
           value={fmtPct(stats?.transfers?.success_rate)}
           sub={`${stats?.transfers?.delivered ?? 0} of ${stats?.transfers?.requested ?? 0} with summary · live ${stats?.transfers?.live_ok ?? 0}/${stats?.transfers?.live_attempts ?? 0}, ${stats?.transfers?.live_fallbacks ?? 0} fell back · target 98%`}
         />
+        <Kpi Icon={CircleCheck} label="Task completion" value={fmtPct(stats?.task_completion_rate)} sub="calls that booked, changed or answered" />
         <Kpi
+          Icon={PiggyBank}
+          tone="amber"
           label="LLM tokens saved"
           value={fmtUsd((stats?.llm_savings?.cache_usd ?? 0) + (stats?.llm_savings?.history_trim_usd ?? 0), 4)}
           sub={`${stats?.llm_savings?.cached_tokens ?? 0} cached (${fmtPct(stats?.llm_savings?.cached_ratio)}) · ${stats?.llm_savings?.history_trimmed_tokens ?? 0} trimmed`}
         />
         <Kpi
+          Icon={CalendarDays}
           label="Upcoming bookings"
           value={String(booked)}
           sub={`by voice: ${actions.booked ?? 0} booked · ${actions.rescheduled ?? 0} moved · ${actions.cancelled ?? 0} cancelled`}
@@ -150,9 +196,13 @@ function Dashboard() {
       <HandoffsPanel staff={staff} handoffs={handoffs} onChange={load} />
 
       <section className="card">
-        <h2>Calls</h2>
+        <h2>
+          <PhoneCall size={18} className="icon-muted" aria-hidden /> Calls
+        </h2>
         {calls.length === 0 ? (
-          <p className="muted">No calls yet. Start one from the Call page.</p>
+          <p className="empty">
+            <Inbox size={18} aria-hidden /> No calls yet. Start one from the Call page.
+          </p>
         ) : (
           <div className="table-wrap">
             <table>
@@ -200,7 +250,9 @@ function Dashboard() {
       {detail && <CallDetailPanel call={detail} onClose={() => setSelected(null)} />}
 
       <section className="card">
-        <h2>Appointments</h2>
+        <h2>
+          <CalendarDays size={18} className="icon-muted" aria-hidden /> Appointments
+        </h2>
         <p className="muted small">Patient names and numbers are masked here and encrypted in the database.</p>
         <div className="table-wrap">
           <table>
@@ -263,10 +315,15 @@ function HandoffsPanel({ staff, handoffs, onChange }: { staff: StaffStatus | nul
   return (
     <section className="card">
       <div className="dash-head">
-        <h2>Front desk handoffs</h2>
+        <h2>
+          <Headset size={18} className="icon-muted" aria-hidden /> Front desk handoffs
+        </h2>
         {staff && (
           <div className="row center-y">
-            <span className="small muted">
+            <span className="small muted staff-state">
+              <span className={`pill ${staff.available ? "live" : staff.online_toggle ? "handoff" : "cancelled"}`}>
+                {staff.available ? "online" : staff.online_toggle ? "after hours" : "offline"}
+              </span>
               {staff.available
                 ? "Staff available: phone calls transfer live"
                 : staff.online_toggle
@@ -280,7 +337,9 @@ function HandoffsPanel({ staff, handoffs, onChange }: { staff: StaffStatus | nul
         )}
       </div>
       {handoffs.length === 0 ? (
-        <p className="muted">No handoffs yet. Ask the agent for a person during a call.</p>
+        <p className="empty">
+          <Inbox size={18} aria-hidden /> No handoffs yet. Ask the agent for a person during a call.
+        </p>
       ) : (
         <div className="table-wrap">
           <table>
@@ -324,10 +383,29 @@ function HandoffsPanel({ staff, handoffs, onChange }: { staff: StaffStatus | nul
   );
 }
 
-function Kpi({ label, value, sub, highlight }: { label: string; value: string; sub?: string; highlight?: boolean }) {
+function Kpi({
+  Icon,
+  label,
+  value,
+  sub,
+  highlight,
+  tone,
+}: {
+  Icon: LucideIcon;
+  label: string;
+  value: string;
+  sub?: string;
+  highlight?: boolean;
+  tone?: "teal" | "amber";
+}) {
   return (
     <div className={`card kpi${highlight ? " kpi-highlight" : ""}`}>
-      <div className="kpi-label">{label}</div>
+      <div className="kpi-top">
+        <div className="kpi-label">{label}</div>
+        <span className={`kpi-icon${tone ? ` ${tone}` : ""}`} aria-hidden>
+          <Icon size={19} />
+        </span>
+      </div>
       <div className="kpi-value">{value}</div>
       {sub && <div className="kpi-sub">{sub}</div>}
     </div>
@@ -343,7 +421,7 @@ function CallDetailPanel({ call, onClose }: { call: CallDetail; onClose: () => v
           Call <span className="mono">{call.id}</span>
         </h2>
         <button className="btn" onClick={onClose}>
-          Close
+          <X size={15} aria-hidden /> Close
         </button>
       </div>
       <div className="detail-grid">
