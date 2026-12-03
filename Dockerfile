@@ -16,6 +16,8 @@ COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY --chown=user . .
+# WORKDIR is created by root: let the app user write the database and learned KB entries
+RUN mkdir -p data && chown user:user . data
 USER user
 # VAD and turn-detector model files, so calls don't download them at start
 RUN python -m voice_agent download-files || echo "model download skipped"
