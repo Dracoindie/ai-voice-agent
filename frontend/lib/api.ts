@@ -112,6 +112,8 @@ export type Stats = {
     history_trim_usd: number;
   };
   kb_gaps: number;
+  sample_calls?: number;
+  usd_to_inr?: number;
 };
 
 export type StaffStatus = {
@@ -225,6 +227,7 @@ export type CallRow = {
   models: Record<string, string>;
   routing?: Record<string, number>;
   kb_prefetch_hits?: number;
+  sample?: boolean;
   transfer?: { requested?: number; delivered?: number; live_attempts?: number; live_ok?: number; live_fallbacks?: number };
 };
 

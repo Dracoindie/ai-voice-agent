@@ -35,7 +35,14 @@ import {
 } from "@/lib/api";
 
 const fmtMs = (v?: number | null) => (v == null ? "–" : v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`);
-const fmtUsd = (v?: number | null, digits = 4) => (v == null ? "–" : `$${v.toFixed(digits)}`);
+// Costs come from the API in US dollars (provider list prices) and are shown in rupees.
+let inrPerUsd = 88;
+const fmtUsd = (v?: number | null, _digits?: number) => {
+  if (v == null) return "–";
+  const inr = v * inrPerUsd;
+  const digits = inr >= 100 ? 0 : inr >= 0.01 || inr === 0 ? 2 : 3;
+  return `₹${inr.toLocaleString("en-IN", { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+};
 const fmtPct = (v?: number | null) => (v == null ? "–" : `${Math.round(v * 100)}%`);
 const fmtDur = (s?: number | null) => (s == null ? "–" : `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`);
 const fmtTime = (iso?: string | null) =>
@@ -71,6 +78,7 @@ function Dashboard() {
         apiGet<CallRow[]>("/api/dashboard/calls"),
         apiGet<{ staff: StaffStatus; handoffs: Handoff[] }>("/api/dashboard/handoffs"),
       ]);
+      if (s.usd_to_inr) inrPerUsd = s.usd_to_inr;
       setStats(s);
       setAppts(a);
       setCalls(c);
@@ -126,6 +134,15 @@ function Dashboard() {
     );
   }
 
+  const clearSample = async () => {
+    try {
+      await apiSend("/api/dashboard/sample-data", undefined, "DELETE");
+      await load();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not clear the sample data.");
+    }
+  };
+
   const booked = stats?.appointments?.booked ?? 0;
   const actions = stats?.voice_actions ?? {};
 
@@ -143,6 +160,18 @@ function Dashboard() {
           {updated ? `Updated ${updated.toLocaleTimeString()} · refreshes every 5 s` : "Loading…"}
         </span>
       </div>
+      {!!stats?.sample_calls && (
+        <div className="sample-banner" role="note">
+          <span className="pill sample">Sample data</span>
+          <span className="small">
+            {stats.sample_calls} sample calls and their bookings are shown so the dashboard isn&apos;t empty. Real calls
+            appear alongside them; reports use real calls only.
+          </span>
+          <button className="btn small-btn" onClick={clearSample}>
+            Clear sample data
+          </button>
+        </div>
+      )}
       {error && (
         <p className="error" role="alert">
           <CircleAlert size={16} aria-hidden /> {error}

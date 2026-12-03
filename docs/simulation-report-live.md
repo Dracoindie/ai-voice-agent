@@ -13,7 +13,7 @@ Generated 2026-12-03T21:33:51. Mode **live**: real Groq models with fast/strong 
 | Handoffs delivered with a summary | 1 / 1 | ≥ 98% |
 | Turn latency p50 / p95 (text only, no audio) | 1796 / 41108 ms | p95 ≤ 2000 ms |
 | LLM calls fast / strong | 0 / 50 | |
-| Avg LLM + transport cost per scenario | $0.00154 | |
+| Avg LLM + transport cost per scenario | ₹0.136 | |
 
 | # | Scenario | Result | Checks |
 |---|---|---|---|

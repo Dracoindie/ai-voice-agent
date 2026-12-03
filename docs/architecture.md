@@ -93,7 +93,7 @@ Target: p95 turn latency at or under 2 seconds. Measured per turn on the dashboa
 
 ## Cost optimisations
 
-The headline metric is **cost per successfully resolved call**: total cost of all calls divided by the calls that ended with a confirmed booking change or answered questions. A typical two minute booking call costs about **$0.052** at list prices (see the cost model in [performance-report.md](performance-report.md)); on free tiers the bill is $0.
+The headline metric is **cost per successfully resolved call**: total cost of all calls divided by the calls that ended with a confirmed booking change or answered questions. A typical two minute booking call costs about **₹4.6** (US$0.052) at list prices (see the cost model in [performance-report.md](performance-report.md)); on free tiers the bill is ₹0. Costs are shown in rupees at `USD_TO_INR` (default 88).
 
 | Optimisation | Effect |
 |---|---|

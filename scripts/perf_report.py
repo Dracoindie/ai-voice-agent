@@ -44,8 +44,14 @@ def fmt_ms(v) -> str:
     return f"{v:.0f} ms" if isinstance(v, (int, float)) else "n/a"
 
 
-def fmt_usd(v, digits: int = 4) -> str:
-    return f"${v:.{digits}f}" if isinstance(v, (int, float)) else "n/a"
+def fmt_usd(v, digits: int = 2) -> str:
+    """Costs are computed in US dollars (provider list prices) and shown in rupees (USD_TO_INR)."""
+    if not isinstance(v, (int, float)):
+        return "n/a"
+    inr = v * get_settings().usd_to_inr
+    if 0 < abs(inr) < 0.01:
+        digits = max(digits, 3)
+    return f"₹{inr:,.{digits}f}"
 
 
 def load_calls(db_path: str) -> list[dict]:
@@ -61,6 +67,8 @@ def load_calls(db_path: str) -> list[dict]:
     calls = []
     for r in rows:
         s = json.loads(r["summary"] or "{}")
+        if s.get("sample") or str(r["call_id"]).startswith("sample-"):
+            continue  # sample data for the dashboard, never a measured result
         s["call_id"], s["outcome"] = r["call_id"], r["outcome"]
         calls.append(s)
     conn.close()
@@ -286,9 +294,9 @@ def main() -> int:
             "| Lever | Tokens | Saved |",
             "|---|---|---|",
             f"| Groq prompt cache (cached input tokens, billed at half price) | {int(cached)}{cached_share} | "
-            f"{fmt_usd(savings.get('llm_cache_usd', 0.0), 5)} |",
+            f"{fmt_usd(savings.get('llm_cache_usd', 0.0), 3)} |",
             f"| History trimming (older turns not resent, estimate) | {int(usage_tot.get('llm_history_trimmed_tokens', 0))} | "
-            f"{fmt_usd(savings.get('history_trim_usd', 0.0), 5)} |",
+            f"{fmt_usd(savings.get('history_trim_usd', 0.0), 3)} |",
             "",
         ]
     else:
@@ -316,8 +324,10 @@ def main() -> int:
         "- Latency comes from LiveKit's per-message metrics on every turn (end-of-turn delay, transcription delay, "
         "LLM time to first token, TTS time to first byte, end-to-end).",
         "- Usage (audio seconds, tokens, characters) comes from the session usage collector and is priced with "
-        "`shared/pricing.py` (override any price with a `PRICE_*` variable). Free tiers make the real bill $0; these "
-        "are list prices.",
+        "`shared/pricing.py` (override any price with a `PRICE_*` variable). Free tiers make the real bill ₹0; these "
+        f"are list prices in US dollars, shown in rupees at ₹{get_settings().usd_to_inr:g} per dollar "
+        "(set `USD_TO_INR`).",
+        "- Sample calls seeded for the dashboard (`SEED_SAMPLE_DATA`) are left out of every number here.",
         "- A call is resolved when it ends with a confirmed booking, reschedule or cancellation, or the caller's "
         "questions were answered. Handoffs to staff are counted separately.",
         "- A false confirmation is an agent line claiming a booking change in a call with no confirmed write.",

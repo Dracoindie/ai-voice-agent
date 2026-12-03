@@ -48,6 +48,7 @@ from .schemas import (
     StaffRequest,
     VerifyRequest,
 )
+from . import sample_data
 from .security import RateLimiter, require_agent_key, require_dashboard_token
 from .service import ClinicError, ClinicService
 
@@ -115,11 +116,16 @@ def create_app(service: ClinicService | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         settings.warn_insecure_defaults()
-        if app.state.service is None:
+        fresh = app.state.service is None
+        if fresh:
             app.state.service = build_service()
             if settings.seed_demo_data:
                 seed_demo_appointments(app.state.service)
         _init_state(app)
+        if fresh and settings.seed_demo_data and settings.seed_sample_data:
+            n = sample_data.seed(app.state.service, app.state.handoffs, app.state.gaps)
+            if n:
+                log.info("added %d sample calls (marked as sample data; clear them from the dashboard)", n)
         async with mcp.session_manager.run():
             yield
 
@@ -356,6 +362,10 @@ def create_app(service: ClinicService | None = None) -> FastAPI:
 
     # --------------------------------------------------------- dashboard
     dash = [Depends(require_dashboard_token)]
+
+    @app.delete("/api/dashboard/sample-data", dependencies=dash)
+    def clear_sample_data(request: Request) -> dict[str, Any]:
+        return {"removed": sample_data.reset(svc(request))}
 
     @app.get("/api/dashboard/stats", dependencies=dash)
     def stats(request: Request) -> dict[str, Any]:

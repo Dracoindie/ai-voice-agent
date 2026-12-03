@@ -82,6 +82,9 @@ class ClinicService:
         self.db = db
         self.vault = vault
         self.config = config
+        from shared.config import get_settings
+
+        self.usd_to_inr = get_settings().usd_to_inr
         self.clinic = config.get("clinic", {})
         self.tz = ZoneInfo(tz)
         self._now_fn = now_fn
@@ -644,6 +647,7 @@ class ClinicService:
             "routing": summary.get("routing", {}),
             "kb_prefetch_hits": summary.get("kb_prefetch_hits", 0),
             "transfer": summary.get("transfer", {}),
+            "sample": bool(summary.get("sample")),
         }
         if full:
             view["transcript"] = summary.get("transcript", [])
@@ -740,4 +744,6 @@ class ClinicService:
                 "history_trim_usd": round(savings.get("history_trim_usd", 0.0), 5),
             },
             "kb_gaps": conn.execute("SELECT COUNT(*) FROM kb_gaps").fetchone()[0],
+            "sample_calls": sum(1 for c in calls if c.get("sample")),
+            "usd_to_inr": self.usd_to_inr,
         }

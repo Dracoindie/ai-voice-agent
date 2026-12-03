@@ -100,6 +100,10 @@ class Settings:
     )
     timezone: str = field(default_factory=lambda: _env("CLINIC_TIMEZONE", "Asia/Kolkata"))
     seed_demo_data: bool = field(default_factory=lambda: _bool("SEED_DEMO_DATA", True))
+    # Sample calls, bookings and tickets for a fresh dashboard (marked "Sample data"; never in reports)
+    seed_sample_data: bool = field(default_factory=lambda: _bool("SEED_SAMPLE_DATA", True))
+    # Costs are computed in US dollars (provider list prices) and shown in rupees at this rate
+    usd_to_inr: float = field(default_factory=lambda: float(_env("USD_TO_INR", "88") or 88))
     cors_origins: list[str] = field(
         default_factory=lambda: _list("FRONTEND_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
     )

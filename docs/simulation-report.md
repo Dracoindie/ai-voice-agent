@@ -1,6 +1,6 @@
 # Simulated caller report (scripted)
 
-Generated 2026-12-03T09:15:09. Mode **scripted**: a deterministic stand-in replaces the LLM; everything else (prompt, tools, guardrails, API, database, faults, handoffs, knowledge base) is real.
+Generated 2026-12-03T16:54:35. Mode **scripted**: a deterministic stand-in replaces the LLM; everything else (prompt, tools, guardrails, API, database, faults, handoffs, knowledge base) is real.
 
 | Metric | Result | Target |
 |---|---|---|
@@ -8,7 +8,7 @@ Generated 2026-12-03T09:15:09. Mode **scripted**: a deterministic stand-in repla
 | Task completion | 100% | ≥ 85% |
 | False booking confirmations | 0 | 0 |
 | Answers with ungrounded numbers | 0 | ≤ 2% |
-| LLM request size, average / largest (estimated tokens) | 1287 / 1742 | fits Groq free tier (8,000 tokens/min per model) |
+| LLM request size, average / largest (estimated tokens) | 1323 / 1777 | fits Groq free tier (8,000 tokens/min per model) |
 | Handoffs delivered with a summary | 1 / 1 | ≥ 98% |
 
 | # | Scenario | Result | Checks |
@@ -47,7 +47,7 @@ Generated 2026-12-03T09:15:09. Mode **scripted**: a deterministic stand-in repla
 - **caller**: My name is Rahul Sharma and my number is 98765 43210.
 - **agent**: Thanks. Dr. Arjun Singh, tomorrow at 11 AM, for Rahul Sharma, mobile 98765, 43210. Shall I book it?
 - **caller**: Yes, that's correct, please book it.
-- **agent**: You're booked with Dr. Arjun Singh tomorrow at 11 AM. Your reference is MYMHR. The fee is 800 rupees.
+- **agent**: You're booked with Dr. Arjun Singh tomorrow at 11 AM. Your reference is TAJRW. The fee is 800 rupees.
 - _tools_: check_availability, book_appointment
 
 ### 4. Slot taken before commit
@@ -59,7 +59,7 @@ Generated 2026-12-03T09:15:09. Mode **scripted**: a deterministic stand-in repla
 - **caller**: Yes, book it.
 - **agent**: Sorry, 11 AM was just taken by another patient. I can offer 11:20 AM or 11:40 AM instead.
 - **caller**: Okay, 11:20 then. Yes, go ahead.
-- **agent**: You're booked for 11:20 AM tomorrow with Dr. Arjun Singh. Your reference is YMUGU.
+- **agent**: You're booked for 11:20 AM tomorrow with Dr. Arjun Singh. Your reference is HPCY3.
 - _tools_: check_availability, book_appointment, book_appointment
 
 ### 5. Reschedule
@@ -72,6 +72,8 @@ Generated 2026-12-03T09:15:09. Mode **scripted**: a deterministic stand-in repla
 - **agent**: 9:30 AM on Friday is free with Dr. Ananya Rao. Shall I move your appointment to Friday, 4 December at 9:30 AM?
 - **caller**: Yes, please move it.
 - **agent**: Done. Your appointment is now on Friday, 4 December at 9:30 AM with Dr. Ananya Rao.
+- **caller**: Yes, that's right.
+- **agent**: Great. Is there anything else I can help you with?
 - _tools_: verify_caller, check_availability, reschedule_appointment
 
 ### 6. Barge-in
@@ -90,7 +92,7 @@ Generated 2026-12-03T09:15:09. Mode **scripted**: a deterministic stand-in repla
 - **caller**: gyarah baje theek hai. naam Rahul Sharma, number 98765 43210
 - **agent**: ठीक है। डॉक्टर Arjun Singh, कल सुबह 11 बजे, Rahul Sharma के लिए। क्या मैं बुक कर दूँ?
 - **caller**: haan haan, book kar do
-- **agent**: आपका अपॉइंटमेंट बुक हो गया है। रेफरेंस नंबर 6PQ7H है।
+- **agent**: आपका अपॉइंटमेंट बुक हो गया है। रेफरेंस नंबर PG3GK है।
 - _tools_: check_availability, book_appointment
 
 ### 8. Ask for a human (with fallback)
@@ -98,7 +100,7 @@ Generated 2026-12-03T09:15:09. Mode **scripted**: a deterministic stand-in repla
 - **caller**: I was charged twice for my last visit. I want to speak to a real person, not a bot.
 - **agent**: I'm sorry about that. Let me get the front desk to help. What number can they call you back on?
 - **caller**: My number is 98765 43210.
-- **agent**: Our front desk isn't available right now, so they'll call you back within 2 working hours. Your ticket number is H C C 7 P.
+- **agent**: Our front desk isn't available right now, so they'll call you back within 2 working hours. Your ticket number is H C W G V.
 - _tools_: transfer_to_human
 
 ### 9. API timeout

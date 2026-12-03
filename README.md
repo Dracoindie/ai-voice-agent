@@ -33,9 +33,9 @@ The simulated column runs in CI on every push. The live column is filled in from
 | Unsupported hallucinations (questions outside the KB) | ≤ 2% | 0% (15 / 15 out-of-scope questions refused), 0 ungrounded answers | checked offline: real calls have no answer key | [tests/test_kb.py](tests/test_kb.py), [out_of_scope.json](tests/regressions/out_of_scope.json) |
 | P95 turn latency (end of turn to first audio) | ≤ 2.0 s | needs audio: measured on real calls | _pending: make test calls, then run `python scripts/perf_report.py`_ | [performance-report.md](docs/performance-report.md) |
 | Transfer success (valid attempts with a summary) | ≥ 98% | 100% (1 / 1) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [test_agent.py](tests/test_agent.py) handoff tests, dashboard **Transfers** tile |
-| Cost per successfully resolved call | lowest | $0.0522 (cost model) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [performance-report.md](docs/performance-report.md) |
+| Cost per successfully resolved call | lowest | ₹4.59 (cost model) | _pending: make test calls, then run `python scripts/perf_report.py`_ | [performance-report.md](docs/performance-report.md) |
 
-_Live column from 0 completed call(s) in the local database, updated 03 Dec 2026, 21:36 by `python scripts/perf_report.py`._
+_Live column from 0 completed call(s) in the local database, updated 03 Dec 2026, 16:53 by `python scripts/perf_report.py`._
 <!-- results:end -->
 
 ## How it meets the challenge
@@ -158,7 +158,9 @@ Talking points: cost per resolved call and p95 latency from the KPI cards, 10/10
 - **Appointments table**: masked patient name and phone, doctor, time, status, and whether it was moved.
 - **Improve page** (`/improve`): themes from unanswered questions and handoffs, proposals with the draft entry and its regression test, validation results, approve (with your name) or reject, and the version history with rollback.
 
-Latency is measured by LiveKit for every reply: from the moment the caller stops speaking to the moment Asha starts speaking. Costs use public list prices in [shared/pricing.py](shared/pricing.py) (override with `PRICE_*` env vars).
+Latency is measured by LiveKit for every reply: from the moment the caller stops speaking to the moment Asha starts speaking. Costs use public list prices in US dollars from [shared/pricing.py](shared/pricing.py) (override with `PRICE_*` env vars) and are shown in rupees at `USD_TO_INR` (default ₹88 per dollar).
+
+**Sample data**: on a fresh database the dashboard starts with 11 sample calls (8 patients with bookings, reschedules and cancellations, 3 handoffs) and a few unanswered questions, so it doesn't open on zeros. They carry a "Sample data" badge, real calls appear alongside them, and the README results and `perf_report.py` use real calls only. Remove them with **Clear sample data** on the dashboard or `python -m clinic_api.sample_data --reset`; turn them off with `SEED_SAMPLE_DATA=false`.
 
 ## Configuration
 
@@ -170,6 +172,7 @@ Everything is in `.env` (see [.env.example](.env.example) for all options):
 - **Knowledge base**: markdown files in [knowledge_base/](knowledge_base/), one passage per `## heading`. Approved additions from the Improve page go to `knowledge_base/learned/`.
 - **Routing and tools**: `LLM_ROUTING` (`auto` or `off`), `GROQ_FAST_MODEL`, `USE_MCP`, `HISTORY_MAX_ITEMS` (conversation items sent to the LLM, default 12), `GROQ_TPM_LIMIT`, `GROQ_EXTRA_MODELS` and `LLM_MAX_WAIT_S` (free-tier pacing, below), and `HUMAN_TRANSFER_NUMBER` for live transfers on phone calls.
 - **Security**: set `DASHBOARD_TOKEN` before the API is reachable from another machine (see [docs/security.md](docs/security.md)).
+- **Dashboard**: `SEED_SAMPLE_DATA` (sample calls on a fresh database, default true), `USD_TO_INR` (rupee rate for costs, default 88).
 - **Behaviour**: `MAX_CALL_MINUTES`, `ENABLE_THINKING_SOUND`, `ENABLE_NOISE_CANCELLATION`.
 
 ## Public deployment (from GitHub)

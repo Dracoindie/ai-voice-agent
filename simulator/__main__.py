@@ -15,7 +15,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from shared.config import ROOT
+from shared.config import ROOT, get_settings
 
 
 def _pct(values: list[float], p: float) -> float | None:
@@ -86,7 +86,7 @@ def build_report(results: list[dict], mode: str) -> tuple[dict, str]:
         f"| Turn latency p50 / p95 (text only, no audio) | {summary['turn_latency_ms']['p50']:.0f} / {summary['turn_latency_ms']['p95']:.0f} ms | p95 ≤ 2000 ms |"
         if lat and mode == "live" else None,
         f"| LLM calls fast / strong | {routing.get('fast', 0)} / {routing.get('strong', 0)} | |" if mode == "live" else None,
-        f"| Avg LLM + transport cost per scenario | ${summary['avg_cost_usd']} | |" if mode == "live" and costs else None,
+        f"| Avg LLM + transport cost per scenario | ₹{summary['avg_cost_usd'] * get_settings().usd_to_inr:.3f} | |" if mode == "live" and costs else None,
         "",
         "| # | Scenario | Result | Checks |",
         "|---|---|---|---|",
