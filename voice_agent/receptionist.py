@@ -69,6 +69,7 @@ class CallState:
     transfer_fn: Callable[[str], Awaitable[None]] | None = None
     transfer_number: str = ""
     handoff: dict[str, Any] | None = None
+    duplicate_warned: set[str] = field(default_factory=set)  # doctor ids already warned about
 
     def idem_key(self, action: str, *parts: Any) -> str:
         """Same key for a retry of the same write; a new key after a confirmed write."""
@@ -85,13 +86,127 @@ def detect_language(text: str) -> str | None:
     return "hi" if deva >= latin else "en"
 
 
+# Romanised Hindi words that don't occur in English, so "kal subah appointment chahiye"
+# counts as Hindi while "Book me for 10 AM" stays English.
+_HINGLISH = {
+    "hai", "hain", "kya", "kyun", "mujhe", "mujhko", "chahiye", "haan", "nahi", "nahin", "baje", "theek",
+    "thik", "achha", "acha", "accha", "karna", "karo", "kar", "kitne", "kitna", "khulta", "wale", "wala",
+    "naam", "aap", "aapka", "mera", "meri", "mere", "kal", "subah", "shaam", "abhi", "bhai", "ji", "hoga",
+    "kab", "kahan", "batao", "bataiye", "dijiye", "chaliye", "matlab", "lekin",
+}
+_WORD = re.compile(r"[a-z]+")
+
+
+def caller_language(text: str) -> str | None:
+    """Language of what the caller said: Devanagari or Hinglish -> 'hi', other Latin -> 'en'."""
+    lang = detect_language(text or "")
+    if lang == "en" and any(w in _HINGLISH for w in _WORD.findall(text.lower())):
+        return "hi"
+    return lang
+
+
+LANGUAGE_NOTES = {
+    "en": "[Language] Reply in English.",
+    "hi": "[Language] Reply in Hindi (Devanagari).",
+}
+
+# "I'm Rahul Sharma", "my name is Rahul", "this is Rahul", "mera naam Rahul hai"
+_SELF_INTRO = re.compile(
+    r"\b(?:i\s*['’]?\s*a?m|my name is|this is|mera naam)\s+([A-Za-z][\w.'-]*(?:\s+[A-Z][\w.'-]*)?)",
+    re.IGNORECASE,
+)
+
+
+def self_introduced_names(user_texts: list[str]) -> list[str]:
+    """Names the caller gave for themselves. Only capitalised words count (speech-to-text
+    capitalises names), so "I'm her brother" or "I'm calling about" are ignored."""
+    names = []
+    for text in user_texts:
+        for m in _SELF_INTRO.finditer(text or ""):
+            name = m.group(1).strip(" .,'")
+            if name[:1].isupper():
+                names.append(name)
+    return names
+
+
+def _user_texts(chat_ctx: lk_llm.ChatContext) -> list[str]:
+    return [
+        item.text_content or ""
+        for item in chat_ctx.items
+        if getattr(item, "type", "") == "message" and item.role == "user"
+    ]
+
+
+def _last_user_text(chat_ctx: lk_llm.ChatContext) -> str:
+    texts = _user_texts(chat_ctx)
+    return texts[-1] if texts else ""
+
+
+def details_just_given(user_texts: list[str], patient_name: str, phone: str) -> bool:
+    """True if the caller's name or number shows up only in their latest message: then
+    there was no read-back yet, so that message can't be the "yes" to one."""
+    if not user_texts:
+        return False
+    digits = phone[-10:] if phone else ""
+
+    def mentions(text: str) -> bool:
+        return bool(digits and digits in re.sub(r"\D", "", text)) or same_person(text, patient_name)
+
+    return mentions(user_texts[-1]) and not any(mentions(t) for t in user_texts[:-1])
+
+
+_ASKED_TIME = re.compile(r"\b(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?\s*m\b", re.IGNORECASE)
+
+
+def asked_time(text: str) -> int | None:
+    """Minutes after midnight for a time the caller named ("10 AM", "4:30 pm"), else None."""
+    m = _ASKED_TIME.search(text or "")
+    if not m:
+        return None
+    h, mins, ap = int(m.group(1)), int(m.group(2) or 0), m.group(3).lower()
+    if not (1 <= h <= 12 and mins < 60):
+        return None
+    h = h % 12 + (12 if ap == "p" else 0)
+    return h * 60 + mins
+
+
+def slots_near(slots: list[str], spoken: list[str], wanted: int | None, n: int = 4) -> list[str]:
+    """The n slots to show the LLM: the earliest ones, or the ones nearest the time the
+    caller asked for, so "tomorrow at 10 AM" isn't answered with 9:00 to 9:45 only."""
+    pairs = list(zip(spoken, slots))
+    if wanted is not None:
+        def minutes(hm: str) -> int:
+            h, m = hm.split(":")
+            return int(h) * 60 + int(m)
+        pairs = sorted(sorted(pairs, key=lambda p: abs(minutes(p[1]) - wanted))[:n], key=lambda p: p[1])
+    return [f"{sp} ({hm})" for sp, hm in pairs[:n]]
+
+
+def same_person(name_a: str, name_b: str) -> bool:
+    a = {w for w in _WORD.findall(name_a.lower()) if len(w) >= 3}
+    b = {w for w in _WORD.findall(name_b.lower()) if len(w) >= 3}
+    return bool(a & b)
+
+
 ALL_TOOL_NAMES = {
     "check_availability", "book_appointment", "verify_caller", "reschedule_appointment", "cancel_appointment",
     "transfer_to_human", "search_knowledge_base", "get_doctor", "end_call",
 }
 
 
-def tool_names_for_turn(state: "CallState", fast: bool) -> set[str]:
+_NEW_BOOKING = re.compile(r"\b(book|appointment chahiye|appointment lena)\b", re.IGNORECASE)
+_EXISTING_BOOKING = re.compile(
+    r"\b(move|reschedule|cancel|change|shift|postpone|my (appointment|booking)|existing|already|when is)\b",
+    re.IGNORECASE,
+)
+
+
+def wants_new_booking(text: str) -> bool:
+    """"Book me with Dr. Rao at 10" (no verification needed), not "move my booking"."""
+    return bool(_NEW_BOOKING.search(text or "")) and not _EXISTING_BOOKING.search(text or "")
+
+
+def tool_names_for_turn(state: "CallState", fast: bool, new_booking: bool = False) -> set[str]:
     """fast (a knowledge question): knowledge tools only. Otherwise: availability and
     handoff always; verify until verified; reschedule and cancel once verified;
     book once slots were offered; knowledge and end_call outside a booking flow."""
@@ -100,7 +215,7 @@ def tool_names_for_turn(state: "CallState", fast: bool) -> set[str]:
     names = {"check_availability", "transfer_to_human"}
     if state.verified:
         names |= {"reschedule_appointment", "cancel_appointment"}
-    elif not (state.offered and state.in_flow):  # not while a new booking is being made
+    elif not (state.offered and state.in_flow) and not new_booking:  # not while a new booking is being made
         names.add("verify_caller")
     if state.offered:
         names.add("book_appointment")
@@ -307,19 +422,26 @@ class Receptionist(Agent):
         if kb:
             chat_ctx = chat_ctx.copy()
             chat_ctx.add_message(role="system", content=kb)
+        # The compact prompt alone let the model drift into Hindi with English callers;
+        # a one-line note on the caller's last message keeps the reply language right.
+        lang_note = LANGUAGE_NOTES.get(caller_language(_last_user_text(chat_ctx)) or "")
+        if lang_note:
+            chat_ctx = chat_ctx.copy()
+            chat_ctx.add_message(role="system", content=lang_note)
         state: CallState = self.session.userdata
-        tools = self._tools_for_turn(tools, state, route_from_ctx(chat_ctx, state) == "fast")
+        tools = self._tools_for_turn(tools, state, route_from_ctx(chat_ctx, state) == "fast",
+                                     wants_new_booking(_last_user_text(chat_ctx)))
         if state.recorder:
             state.recorder.record_llm_request(estimate_request_tokens(chat_ctx, tools))
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
             yield chunk
 
     @staticmethod
-    def _tools_for_turn(tools: list, state: CallState, fast: bool) -> list:
+    def _tools_for_turn(tools: list, state: CallState, fast: bool, new_booking: bool = False) -> list:
         """Send the LLM only the tools that can matter this turn. Tool schemas are
         resent on every call, so this is the biggest token saving after the prompt.
         Every tool stays executable; this only changes what the model is shown."""
-        names = tool_names_for_turn(state, fast)
+        names = tool_names_for_turn(state, fast, new_booking)
         return [t for t in tools if _tool_name(t) not in ALL_TOOL_NAMES or _tool_name(t) in names]
 
     def _trim_history(self, chat_ctx: lk_llm.ChatContext) -> lk_llm.ChatContext:
@@ -462,6 +584,7 @@ class Receptionist(Agent):
         state.in_flow = True
         res = await self._call(state, self.clinic.availability(doctor_or_specialty, date, time_of_day))
         state.offered = state.offered or bool(res.get("results"))
+        wanted = asked_time(_last_user_text(self.session.history))
         results = [
             {
                 "doctor_id": r["doctor_id"],
@@ -470,7 +593,7 @@ class Receptionist(Agent):
                 "fee_inr": r["fee_inr"],
                 "date": r["date"],
                 "day": r["day"],
-                "times": [f"{sp} ({hm})" for sp, hm in zip(r["slots_spoken"][:4], r["slots"][:4])],
+                "times": slots_near(r["slots"], r["slots_spoken"], wanted),
             }
             for r in res.get("results", [])[:3]
         ]
@@ -503,7 +626,24 @@ class Receptionist(Agent):
         state.in_flow = True
         state.redactor.add(patient_name)
         phone_n = self._phone(state, phone)
+        if state.verified and doctor_id not in state.duplicate_warned:
+            # A verified caller asking to "move" a booking must not end up with two. If they
+            # really want a second one with this doctor, the next attempt goes through.
+            same = [a for a in state.verified.get("appointments", []) if a["doctor_id"] == doctor_id]
+            if same:
+                state.duplicate_warned.add(doctor_id)
+                a = same[0]
+                raise ToolError(
+                    f"Not booked: the caller already has appointment {a['reference']} with {a['doctor']} on "
+                    f"{a['when']}. To move it, call reschedule_appointment with reference {a['reference']} after "
+                    "a read-back and a clear yes. Book again only if they clearly want a second appointment."
+                )
         self._require_confirmed(caller_confirmed, "doctor, day, time and patient name")
+        if details_just_given(_user_texts(self.session.history), patient_name, phone_n):
+            raise ToolError(
+                "Not booked yet: the caller only just gave their details. Read back the doctor, day, time and "
+                "name in one short sentence, ask them to confirm, and book only after they clearly say yes."
+            )
         key = state.idem_key("book", doctor_id, date, time, phone_n, patient_name.lower())
         res = await self._write(state, self.clinic.book(
             doctor_id=doctor_id, date=date, time=time, patient_name=patient_name, phone=phone_n,
@@ -520,17 +660,19 @@ class Receptionist(Agent):
             "status": "booked",
             "confirmed_by_database": True,
             "reference": res["ref"],
-            "reference_spelled": " ".join(res["ref"]),
             "doctor": res["doctor_name"],
             "when": res["when"],
             "fee_inr": res["fee_inr"],
+            # the shortened prompt let the model skip the reference; spell it out for it
+            "tell_caller": f"Booked with {res['doctor_name']}, {res['when']}. Fee {res['fee_inr']} rupees. "
+                           f"Reference {' '.join(res['ref'])}.",
         }
 
     @function_tool()
     async def verify_caller(
         self, context: RunContext[CallState], patient_name: str, phone: str | None = None
     ) -> dict[str, Any]:
-        """Verify before discussing or changing a booking; returns the caller's appointments.
+        """Verify before discussing or changing an existing booking (not to book); returns their appointments.
 
         Args:
             patient_name: Patient's full name.
@@ -545,6 +687,18 @@ class Receptionist(Agent):
             )
         phone_n = self._phone(state, phone)
         state.redactor.add(patient_name)
+        intros = self_introduced_names(_user_texts(self.session.history))
+        if intros and not any(same_person(n, patient_name) for n in intros):
+            # The caller said who they are and is now asking about someone else.
+            # Refuse before the API is asked, so not even "is a patient" leaks.
+            state.verify_failures += 1
+            if state.recorder:
+                state.recorder.record_action("verify_failed")
+            raise ToolError(
+                "Not verified: the caller introduced themselves as someone else. Bookings are only discussed or "
+                "changed with the patient themselves, not family, friends or staff. Politely decline, do not say "
+                "whether that person is a patient or has any booking, and suggest the patient calls the clinic."
+            )
         try:
             res = await self.clinic.verify(phone_n, patient_name)
         except ClinicAPIError as e:
@@ -555,7 +709,8 @@ class Receptionist(Agent):
                     state.recorder.record_action("verify_failed")
                 raise ToolError(
                     "Could not verify: the phone number and name must both match an upcoming booking. "
-                    "Do not say which one was wrong and do not share any booking details. "
+                    "Do not say which one was wrong and do not share any booking details. If the caller wants a new "
+                    "appointment, no verification is needed: use check_availability and book_appointment. "
                     + (f"Ask the caller to check both ({left} attempt(s) left)." if left > 0
                        else "No attempts left: offer a callback from the front desk.")
                 ) from e
@@ -570,7 +725,8 @@ class Receptionist(Agent):
              "when": a["when"], "date": a["date"], "time": a["time"]}
             for a in res.get("appointments", [])
         ]
-        state.verified = {"phone": phone_n, "name": patient_name, "refs": {a["reference"] for a in appts}}
+        state.verified = {"phone": phone_n, "name": patient_name, "refs": {a["reference"] for a in appts},
+                          "appointments": appts}
         if state.recorder:
             state.recorder.record_action("verified")
         return {"verified": True, "appointments": appts}

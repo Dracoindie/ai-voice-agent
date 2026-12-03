@@ -58,14 +58,22 @@ _NEGATION = re.compile(
 _NUMBER = re.compile(r"\d+")
 
 
-def plain_quotes(text: str) -> str:
-    """LLMs often write curly apostrophes (couldn’t); the checks match straight ones."""
-    return (text or "").replace("’", "'").replace("‘", "'")
+_PLAIN = str.maketrans({
+    "’": "'", "‘": "'",                                  # curly apostrophes: couldn’t
+    " ": " ", " ": " ", " ": " ", " ": " ",   # no-break / thin spaces: H F K
+    "‐": "-", "‑": "-",                                  # non-breaking hyphen: front‑desk
+})
+
+
+def plain_text(text: str) -> str:
+    """LLMs often write typographic characters (curly apostrophes, no-break spaces
+    between spelled letters); the checks match plain ASCII ones."""
+    return (text or "").translate(_PLAIN)
 
 
 def claims_success(text: str) -> bool:
     """The agent told the caller a booking change happened."""
-    text = plain_quotes(text)
+    text = plain_text(text)
     return bool(_SUCCESS.search(text)) and not _NEGATION.search(text)
 
 

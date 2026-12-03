@@ -29,7 +29,8 @@ _STOP = set(
     let us okay ok hi hello yes no sir madam ji hai है हैं क्या का की के में से को मुझे आप कब कितना कितनी और कल आज भी तो hain ka ki ke ko se me mein kya kyaa kab kahan kaise kitna kitne
     kitni aap aapka aapke aapki mujhe mera meri mere hum hamara batao bataiye bataye chahiye tha thi the bhi aur ya to
     ho hota hoti haan han haa achha acha accha theek thik arre arey yaar bhai umm um uh uhh hmm hmmm ah oh
-    actually basically sorry thanks thank""".split()
+    actually basically sorry thanks thank
+    sunrise multispeciality multispecialty""".split()  # the clinic's own name says nothing about the question
 )
 
 # Hinglish / Hindi / common variants -> canonical English terms

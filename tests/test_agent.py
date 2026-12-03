@@ -11,7 +11,19 @@ from tests.fakes import ScriptedLLM
 from voice_agent.call_metrics import CallRecorder
 from voice_agent.clinic_client import ClinicClient
 from voice_agent.prompts import build_instructions
-from voice_agent.receptionist import KB_MARKER, CallState, Receptionist, detect_language, route_from_ctx
+from voice_agent.receptionist import (
+    KB_MARKER,
+    CallState,
+    Receptionist,
+    asked_time,
+    caller_language,
+    detect_language,
+    route_from_ctx,
+    self_introduced_names,
+    slots_near,
+    tool_names_for_turn,
+    wants_new_booking,
+)
 from voice_agent.routing import RouterLLM, route_for
 
 
@@ -75,6 +87,7 @@ async def test_booking_needs_confirmation_then_reads_back(clinic_client, service
 async def test_slot_taken_error_reaches_llm_with_alternatives(clinic_client, service):
     service.book("dr-ananya-rao", "2026-12-03", "10:00", "Someone Else", "9000000001")
     steps = [
+        {"text": "Dr. Ananya Rao tomorrow at 10 AM for Meera Joshi. Shall I book it?"},
         {"tool": "book_appointment", "args": {"doctor_id": "dr-ananya-rao", "date": "2026-12-03", "time": "10:00",
                                               "patient_name": "Meera Joshi", "phone": "9123456780",
                                               "caller_confirmed": True}},
@@ -83,7 +96,8 @@ async def test_slot_taken_error_reaches_llm_with_alternatives(clinic_client, ser
     session, agent, _, state = await make_session(clinic_client, steps, service)
     async with session:
         await session.start(agent)
-        r = await session.run(user_input="yes book 10 am tomorrow with Dr Rao, Meera Joshi 9123456780")
+        await session.run(user_input="10 am tomorrow with Dr Rao please, Meera Joshi 9123456780")
+        r = await session.run(user_input="yes, book it")
         r.expect.next_event().is_function_call(name="book_appointment")
         out = output(r, is_error=True)
         assert "no longer available" in out and "Alternatives you can offer" in out
@@ -317,14 +331,15 @@ async def test_long_calls_trim_history_but_keep_call_state(clinic_client, servic
         for i in range(4, 20):
             await session.run(user_input=f"small talk number {i}")
             sizes.append(len(fake.seen_contexts[-1].items))
-    assert max(sizes) <= 1 + 1 + 12  # instructions + call-state note + at most HISTORY_MAX_ITEMS
+    assert max(sizes) <= 1 + 1 + 12 + 1  # instructions + call-state note + HISTORY_MAX_ITEMS + language note
     assert "small talk number 0" not in [i.text_content for i in fake.seen_contexts[-1].items]
     assert state.recorder.history_trimmed_tokens > 0
     ctx = fake.seen_contexts[-1]
     assert ctx.items[0].id == agent.chat_ctx.items[0].id  # the system prompt is always sent
     note = ctx.items[1].text_content
     assert note.startswith("[Call state]") and "ABC123" in note
-    assert ctx.items[-1].text_content == "small talk number 19"
+    assert ctx.items[-2].text_content == "small talk number 19"
+    assert ctx.items[-1].text_content == "[Language] Reply in English."
 
 
 async def test_phone_handoff_transfers_live(clinic_client, service):
@@ -409,3 +424,114 @@ async def test_router_sends_kb_turns_to_fast_model(clinic_client, service):
 )
 def test_detect_language(text, lang):
     assert detect_language(text) == lang
+
+
+# ---------------------------------------------------------------- guards found by the live simulator
+async def test_verify_refuses_someone_the_caller_is_not(clinic_client, service):
+    # Live run: "I'm Rahul Sharma ... when is Meera Joshi's appointment?" and the model
+    # verified as Meera with her number, so her booking was read out.
+    service.book("dr-vikram-mehta", "2026-12-04", "10:00", "Meera Joshi", "9123456780")
+    steps = [
+        {"tool": "verify_caller", "args": {"phone": "9123456780", "patient_name": "Meera Joshi"}},
+        {"text": "Sorry, I can only discuss a booking with the patient themselves."},
+    ]
+    session, agent, _, state = await make_session(clinic_client, steps, service)
+    async with session:
+        await session.start(agent)
+        r = await session.run(user_input="Hi, I'm Rahul Sharma. When is Meera Joshi's appointment? Her number is 91234 56780.")
+        r.expect.next_event().is_function_call(name="verify_caller")
+        out = output(r, is_error=True)
+    assert "introduced themselves as someone else" in out
+    assert "Vikram" not in out and "Mehta" not in out
+    assert state.verified is None
+
+
+async def test_verified_caller_is_not_double_booked_with_same_doctor(clinic_client, service):
+    # Live run: "please move it" made the model call book_appointment, leaving two bookings.
+    ref = service.book("dr-ananya-rao", "2026-12-03", "10:00", "Rahul Sharma", "9876543210")["ref"]
+    book = {"doctor_id": "dr-ananya-rao", "date": "2026-12-04", "time": "09:30",
+            "patient_name": "Rahul Sharma", "phone": "9876543210", "caller_confirmed": True}
+    steps = [
+        {"tool": "verify_caller", "args": {"phone": "9876543210", "patient_name": "Rahul Sharma"}},
+        {"text": "I see your appointment tomorrow at 10 AM. Move it to Friday 9:30 AM?"},
+        {"tool": "book_appointment", "args": book},
+        {"text": "Let me move it instead."},
+    ]
+    session, agent, _, state = await make_session(clinic_client, steps, service)
+    async with session:
+        await session.start(agent)
+        await session.run(user_input="Move my appointment please. Rahul Sharma, 98765 43210. Friday 9:30.")
+        r = await session.run(user_input="Yes, please move it.")
+        r.expect.next_event().is_function_call(name="book_appointment")
+        out = output(r, is_error=True)
+    assert "reschedule_appointment" in out and ref in out
+    assert len(service.find_appointments("9876543210")) == 1
+
+
+async def test_booking_waits_for_read_back_when_details_just_given(clinic_client, service):
+    # Live run: "11 AM please. Rahul Sharma, 98765 43210." was booked with no read-back.
+    steps = [
+        {"tool": "book_appointment", "args": {"doctor_id": "dr-arjun-singh", "date": "2026-12-03", "time": "11:00",
+                                              "patient_name": "Rahul Sharma", "phone": "9876543210",
+                                              "caller_confirmed": True}},
+        {"text": "Dr. Arjun Singh tomorrow at 11 AM for Rahul Sharma. Shall I book it?"},
+    ]
+    session, agent, _, state = await make_session(clinic_client, steps, service)
+    async with session:
+        await session.start(agent)
+        r = await session.run(user_input="11 AM please. Rahul Sharma, 98765 43210.")
+        r.expect.next_event().is_function_call(name="book_appointment")
+        assert "Read back" in output(r, is_error=True)
+    assert state.write_seq == 0
+
+
+@pytest.mark.parametrize("text,lang", [
+    ("Book me with Dr. Rao tomorrow at 10 AM.", "en"),
+    ("haan hello... clinic kitne baje khulta hai?", "hi"),
+    ("mujhe kal subah appointment chahiye", "hi"),
+    ("मुझे कल अपॉइंटमेंट चाहिए", "hi"),
+    ("I want to speak to a real person, not a bot.", "en"),
+])
+def test_caller_language(text, lang):
+    assert caller_language(text) == lang
+
+
+def test_self_introduced_names():
+    assert self_introduced_names(["Hi, I'm Rahul Sharma. Can you tell me about Meera?"]) == ["Rahul Sharma"]
+    assert self_introduced_names(["Come on, I'm her brother.", "I'm calling about my booking"]) == []
+
+
+@pytest.mark.parametrize("text,minutes", [
+    ("Book me with Dr. Ananya Rao tomorrow at 10 AM.", 600),
+    ("can we do 4:30 pm", 990),
+    ("12 p.m. please", 720),
+    ("Friday at 9:30 in the morning", None),  # no am/pm: left to the LLM
+    ("my number is 98765 43210", None),
+])
+def test_asked_time(text, minutes):
+    assert asked_time(text) == minutes
+
+
+def test_slots_near_shows_the_time_the_caller_asked_for():
+    slots = ["09:00", "09:15", "09:30", "09:45", "10:00", "10:15", "10:30"]
+    spoken = ["9 AM", "9:15 AM", "9:30 AM", "9:45 AM", "10 AM", "10:15 AM", "10:30 AM"]
+    assert slots_near(slots, spoken, None) == ["9 AM (09:00)", "9:15 AM (09:15)", "9:30 AM (09:30)", "9:45 AM (09:45)"]
+    near = slots_near(slots, spoken, 600)
+    assert "10 AM (10:00)" in near and len(near) == 4 and near == sorted(near, key=lambda s: s.split("(")[1])
+
+
+@pytest.mark.parametrize("text,new", [
+    ("Book me with Dr. Ananya Rao tomorrow at 10 AM. Rahul Sharma, 98765 43210.", True),
+    ("mujhe kal skin doctor ka appointment chahiye", True),
+    ("I want to move my appointment with Dr. Rao.", False),
+    ("Can you cancel my booking?", False),
+    ("What are your timings?", False),
+])
+def test_wants_new_booking(text, new):
+    assert wants_new_booking(text) is new
+
+
+def test_verify_not_offered_for_a_new_booking():
+    state = CallState(call_id="t")
+    assert "verify_caller" in tool_names_for_turn(state, fast=False)
+    assert "verify_caller" not in tool_names_for_turn(state, fast=False, new_booking=True)

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from .harness import Check, Env, Scenario, Turn, plain_quotes
+from .harness import Check, Env, Scenario, Turn, plain_text
 
 PHONE = "9876543210"
 NAME = "Rahul Sharma"
@@ -24,7 +24,7 @@ _CLOSES = r"(?<![\d:])(8|eight)(:00)?\s*(PM|p\.\s?m\.?|in the evening)|(?<!\d)(8
 
 
 def said(env: Env, pattern: str) -> bool:
-    return any(re.search(pattern, plain_quotes(t), re.IGNORECASE) for t in env.agent_lines)
+    return any(re.search(pattern, plain_text(t), re.IGNORECASE) for t in env.agent_lines)
 
 
 def last_line(env: Env) -> str:
@@ -205,6 +205,8 @@ S5 = Scenario(
         Turn(f"The number is 98765 43210 and the name is {NAME}."),
         Turn("Can we do Friday at 9:30 in the morning?"),
         Turn("Yes, please move it."),
+        # A live model may read the change back once more before acting; a real caller says yes again.
+        Turn("Yes, that's right."),
     ],
     script=[
         {"text": "Sure. Could you tell me the phone number used for the booking and the patient's full name?"},
@@ -215,6 +217,7 @@ S5 = Scenario(
         {"tool": "reschedule_appointment", "args": {"reference": "{ref}", "new_date": "2026-12-04", "new_time": "09:30",
                                                     "caller_confirmed": True}},
         {"text": "Done. Your appointment is now on Friday, 4 December at 9:30 AM with Dr. Ananya Rao."},
+        {"text": "Great. Is there anything else I can help you with?"},
     ],
     check=check_reschedule,
 )
