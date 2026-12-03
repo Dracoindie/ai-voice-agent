@@ -28,6 +28,21 @@ from livekit.agents.beta.tools import end_call as _end_call
 _end_call.END_CALL_DESCRIPTION = "End the call after the caller has said goodbye."
 from livekit.plugins import silero
 
+# LiveKit plugins must register on the main thread. The provider and noise
+# cancellation code imports them lazily inside a call, and on Windows a call can
+# run in a worker thread ("Plugins must be registered on the main thread"), so the
+# agent crashed before speaking. Import them all here, when the worker starts.
+from livekit.plugins import cartesia, deepgram, groq  # noqa: F401,E402
+
+try:  # optional extras
+    from livekit.plugins import elevenlabs  # noqa: F401
+except ImportError:  # pragma: no cover
+    pass
+try:
+    from livekit.plugins import noise_cancellation  # noqa: F401
+except ImportError:  # pragma: no cover
+    pass
+
 from shared.config import get_settings
 from shared.pii import Redactor, install_log_redaction, mask_phone
 

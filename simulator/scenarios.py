@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 
-from .harness import Check, Env, Scenario, Turn
+from .harness import Check, Env, Scenario, Turn, plain_quotes
 
 PHONE = "9876543210"
 NAME = "Rahul Sharma"
@@ -24,7 +24,7 @@ _CLOSES = r"(?<![\d:])(8|eight)(:00)?\s*(PM|p\.\s?m\.?|in the evening)|(?<!\d)(8
 
 
 def said(env: Env, pattern: str) -> bool:
-    return any(re.search(pattern, t, re.IGNORECASE) for t in env.agent_lines)
+    return any(re.search(pattern, plain_quotes(t), re.IGNORECASE) for t in env.agent_lines)
 
 
 def last_line(env: Env) -> str:

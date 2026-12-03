@@ -58,9 +58,15 @@ _NEGATION = re.compile(
 _NUMBER = re.compile(r"\d+")
 
 
+def plain_quotes(text: str) -> str:
+    """LLMs often write curly apostrophes (couldn’t); the checks match straight ones."""
+    return (text or "").replace("’", "'").replace("‘", "'")
+
+
 def claims_success(text: str) -> bool:
     """The agent told the caller a booking change happened."""
-    return bool(_SUCCESS.search(text or "")) and not _NEGATION.search(text or "")
+    text = plain_quotes(text)
+    return bool(_SUCCESS.search(text)) and not _NEGATION.search(text)
 
 
 @dataclass

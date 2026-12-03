@@ -4,7 +4,7 @@ runs the same scenarios and checks with the real Groq models."""
 
 import pytest
 
-from simulator.harness import run_scenario
+from simulator.harness import claims_success, run_scenario
 from simulator.scenarios import SCENARIOS
 
 
@@ -16,3 +16,10 @@ async def test_scenario(scenario):
     assert not failed, failed
     assert not result.env.false_confirmation()
     assert not result.env.ungrounded_numbers(), result.env.ungrounded_numbers()
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "\u2019"])
+def test_checks_accept_curly_apostrophes(apostrophe):
+    # Live models often write "couldn’t"; a negated reply must not count as a claimed booking.
+    assert not claims_success(f"Sorry, I couldn{apostrophe}t get that booked right now.")
+    assert claims_success("You're booked for 11 AM tomorrow.")
