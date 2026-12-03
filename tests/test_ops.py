@@ -120,7 +120,9 @@ def loop_env(tmp_path, app):
     shutil.copytree(ROOT / "knowledge_base", kb, ignore=shutil.ignore_patterns("learned"))
     reg = tmp_path / "kb_regressions.json"
     shutil.copy2(ROOT / "tests" / "regressions" / "kb_regressions.json", reg)
-    app.state.loop = ImprovementLoop(app.state.service, kb, tmp_path / "versions", reg)
+    oos = tmp_path / "out_of_scope.json"
+    shutil.copy2(ROOT / "tests" / "regressions" / "out_of_scope.json", oos)
+    app.state.loop = ImprovementLoop(app.state.service, kb, tmp_path / "versions", reg, oos)
     return app.state.loop, kb, reg
 
 
@@ -217,3 +219,24 @@ async def test_agent_loads_tools_over_mcp(live_api, app):
         await toolset.aclose()
     # the MCP server logged the unanswered question for the improvement loop
     assert app.state.gaps.list()[0]["query"] == "do you do MRI scans"
+
+
+def test_demo_mri_answer_moves_out_of_the_refusal_list(client, loop_env):
+    """The README demo: approve an answer for MRI, then roll it back."""
+    loop, kb, reg = loop_env
+    oos = loop.out_of_scope_path
+    client.post("/api/kb/gaps", headers=AGENT_HEADERS, json={"query": "do you do MRI scans"})
+    imp = client.post("/api/improve/propose").json()[0]
+    client.post(f"/api/improve/{imp['id']}/draft", json={
+        "title": "MRI scans",
+        "answer": "We don't do MRI scans at the clinic. Our doctors can refer you to a diagnostic centre."})
+    v = client.post(f"/api/improve/{imp['id']}/validate").json()
+    assert v["status"] == "validated", v["validation"]
+    client.post(f"/api/improve/{imp['id']}/approve", json={"approver": "Naman"})
+    from shared.kb import KnowledgeBase
+
+    assert KnowledgeBase(kb).answer("do you do MRI scans")["found"]
+    assert "do you do MRI scans" not in oos.read_text()
+    client.post("/api/improve/rollback/1", json={"approver": "Naman"})
+    assert "do you do MRI scans" in oos.read_text()
+    assert not KnowledgeBase(kb).answer("do you do MRI scans")["found"]

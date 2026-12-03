@@ -294,6 +294,8 @@ class ImprovementLoop:
         shutil.copytree(self.learned_dir, d / "learned")
         if self.regressions_path.exists():
             shutil.copy2(self.regressions_path, d / "kb_regressions.json")
+        if self.out_of_scope_path.exists():
+            shutil.copy2(self.out_of_scope_path, d / "out_of_scope.json")
         (d / "meta.json").write_text(json.dumps(
             {"version": n, "reason": reason, "improvement_id": improvement_id, "at": _now(),
              "files": sorted(p.name for p in self.learned_dir.glob("*.md"))}, indent=2))
@@ -319,6 +321,12 @@ class ImprovementLoop:
                                 "added_by": f"improvement #{improvement_id}"})
         self.regressions_path.parent.mkdir(parents=True, exist_ok=True)
         self.regressions_path.write_text(json.dumps(regressions, indent=2, ensure_ascii=False), encoding="utf-8")
+        # questions that now have an approved answer are no longer "must refuse" checks
+        own = {q.lower() for q in proposal["regression_test"]["queries"]}
+        refusals = self._load_json(self.out_of_scope_path)
+        kept = [r for r in refusals if r["query"].lower() not in own]
+        if len(kept) != len(refusals):
+            self.out_of_scope_path.write_text(json.dumps(kept, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         version = self._snapshot(f"approved improvement #{improvement_id} ({imp['theme']}) by {approver}", improvement_id)
         return self._save(imp, status="approved", decided_by=approver, kb_version=version)
 
@@ -340,6 +348,9 @@ class ImprovementLoop:
         snap_reg = src / "kb_regressions.json"
         if snap_reg.exists():
             shutil.copy2(snap_reg, self.regressions_path)
+        snap_oos = src / "out_of_scope.json"
+        if snap_oos.exists():
+            shutil.copy2(snap_oos, self.out_of_scope_path)
         with self.db.write_lock:
             self.db.connect().execute(
                 "UPDATE improvements SET status = 'rolled_back', updated_at = ? WHERE status = 'approved' AND kb_version > ?",
