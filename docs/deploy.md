@@ -1,37 +1,45 @@
-# Deploy from GitHub (public demo link)
+# Deploy (public demo link)
 
-Everything deploys from this GitHub repository on every push to `main`:
+Live: **https://asha-clinic-mu.vercel.app** (web app), API at **https://16.178.237.181.sslip.io** (`/health`).
 
-| Part | Where | Why there | How it deploys |
-|---|---|---|---|
-| Web app (call page, dashboard, Improve) | **Vercel** (free) | Next.js is what Vercel is built for | Vercel's GitHub integration builds `frontend/` on every push |
-| Clinic API + voice agent | **Hugging Face Spaces**, Docker (free: 2 vCPU, 16 GB RAM) | The voice agent is a long-running LiveKit worker that holds a connection open and runs a call for minutes. Vercel functions stop after a few seconds and can't keep a database file, so they can't host it. Render's and Koyeb's free plans have 512 MB, too little for the agent. | `.github/workflows/deploy.yml` uploads the code and the keys to the Space; the Space builds the `Dockerfile` |
+| Part | Where | Why there |
+|---|---|---|
+| Web app (call page, dashboard, Improve) | **Vercel** (free) | Next.js is what Vercel is built for |
+| Clinic API + voice agent | **AWS EC2** (Ubuntu, Docker, `--restart always`) behind **Caddy** | The voice agent is a long-running LiveKit worker that holds a connection open for minutes, which Vercel functions can't do. Hugging Face Docker Spaces now need a paid PRO plan, and Render's and Koyeb's free plans have too little memory. |
 
-The keys live in GitHub secrets and are copied to the Space's secret settings. They are never in the code or the image.
+Keys stay in `.env`: they are copied to the server once (`~/asha.env`, readable only by its owner) and passed to the container at start. They are never in Git or the image.
 
-## One-time setup (about 15 minutes)
+## API + voice agent on EC2 (about 15 minutes)
 
-1. **Hugging Face**: sign up at [huggingface.co](https://huggingface.co/join). Create a token at [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens): **Create new token**, type **Write**, copy it.
-2. **GitHub settings** for the repository (**Settings > Secrets and variables > Actions**):
-   - **Secrets** tab, **New repository secret**: `HF_TOKEN` = the token from step 1.
-   - **Variables** tab, **New repository variable**: `HF_SPACE` = `<your-hf-username>/asha-clinic`.
-3. **Copy your keys to GitHub** from a terminal in the project folder, with the GitHub CLI ([cli.github.com](https://cli.github.com), then `gh auth login`):
+1. **Instance**: Ubuntu, a t2.micro/t3.micro is enough (the script adds 2 GB swap). In its **security group**, allow inbound **22** (your IP), **80** and **443** (anywhere). Port 80 is needed for the free certificate.
+2. **Key permissions** (Windows; on macOS/Linux use `chmod 400 key.pem`):
    ```
-   python scripts/github_secrets.py
+   icacls key.pem /inheritance:r
+   icacls key.pem /grant:r "%USERNAME%:(R)"
    ```
-   It copies only the keys the server needs, never prints them, gives the server its own `AGENT_API_KEY` and `DATA_ENCRYPTION_SECRET`, and creates a `DASHBOARD_TOKEN` if you don't have one (it shows that one once, so you can give it to the judges).
-4. **Deploy the API and agent**: GitHub, **Actions > Deploy > Run workflow** (or push any commit). When it finishes, the Space builds for about 5 minutes at `https://huggingface.co/spaces/<your-hf-username>/asha-clinic`. The API is then at `https://<your-hf-username>-asha-clinic.hf.space` (check `/health`).
-5. **Vercel**: sign up with GitHub at [vercel.com](https://vercel.com/signup), **Add New > Project**, import this repository, and set:
-   - **Root Directory**: `frontend`
-   - **Environment Variable**: `NEXT_PUBLIC_API_URL` = `https://<your-hf-username>-asha-clinic.hf.space`
-   - **Deploy**. Your public link is the `https://<project>.vercel.app` address Vercel shows.
+3. **Copy your keys and run the setup** from the project folder:
+   ```
+   scp -i key.pem .env ubuntu@<ip>:~/asha.env
+   ssh -i key.pem ubuntu@<ip> "bash -s" < deploy/aws/setup.sh
+   ```
+   [`deploy/aws/setup.sh`](../deploy/aws/setup.sh) adds 2 GB swap, installs Docker, clones this repo, builds the `Dockerfile`, runs it on `127.0.0.1:7860` with `--restart always` (database in the `asha-data` volume), and installs Caddy with a free Let's Encrypt certificate for `<ip>.sslip.io`. It ends by checking `https://<ip>.sslip.io/health`. It also sets the public-demo limits: calls of 5 minutes at most, 6 new calls per minute per visitor, and browser calls only from `*.vercel.app`.
+4. **Check the agent**: `ssh -i key.pem ubuntu@<ip> "sudo docker logs --tail 50 asha"` should show `registered worker` from LiveKit.
 
-From then on, every push to `main` redeploys both. The local setup (`scripts/dev.ps1`) is unchanged and keeps working.
+**Redeploy** after pushing to `main`: run step 3's `ssh` line again (it pulls, rebuilds and restarts). After changing keys, `scp` the `.env` again first. Use an Elastic IP so the address (and the sslip.io name) survives instance restarts.
+
+## Web app on Vercel
+
+From the `frontend/` folder, with the [Vercel CLI](https://vercel.com/docs/cli):
+```
+vercel login
+vercel link --project asha-clinic
+vercel env add NEXT_PUBLIC_API_URL production     # https://<ip>.sslip.io
+vercel --prod
+```
+`vercel --prod` prints the public link. Run it again to redeploy, or connect the Git repository in the Vercel project settings (Root Directory `frontend`) to deploy on every push.
 
 ## Notes
 
-- The API accepts browser calls from any `*.vercel.app` address (`FRONTEND_ORIGIN_REGEX`), so Vercel preview links work too.
-- The dashboard asks for the `DASHBOARD_TOKEN` once. Share it with the judges, or leave it out of GitHub secrets to keep the dashboard open (it only shows masked demo data).
-- Public calls are limited to 5 minutes each and 6 new calls per minute per visitor, to protect your free-tier quotas.
-- The Space restarts with fresh demo data after a rebuild; free Spaces sleep after 48 hours without visits and wake on the next one (about a minute).
-- If the Space can't reach LiveKit (agent log shows connection errors), the same `Dockerfile` runs unchanged on Railway or Render's paid plan: point it at the repo and add the same secrets.
+- The dashboard asks for the `DASHBOARD_TOKEN` from `.env` once. Share it with the judges, or leave it out of `.env` to keep the dashboard open (it only shows masked demo data).
+- The server starts with fresh demo data (`SEED_DEMO_DATA=true`); bookings made in calls are kept in the `asha-data` volume across restarts and rebuilds.
+- `.github/workflows/deploy.yml` still deploys to a Hugging Face Space if you set the `HF_TOKEN` secret and `HF_SPACE` variable (needs a PRO plan); without `HF_SPACE` it is skipped.

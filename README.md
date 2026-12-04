@@ -1,5 +1,7 @@
 # Asha: AI voice receptionist for clinics
 
+**Live demo: [asha-clinic-mu.vercel.app](https://asha-clinic-mu.vercel.app)** (press **Start call** and allow the microphone). API: [16.178.237.181.sslip.io/health](https://16.178.237.181.sslip.io/health).
+
 Asha answers the phone (or a browser call) for a medical clinic. She checks doctors' availability, books, reschedules and cancels appointments, and answers questions **only from an approved knowledge base**, in **English, Hindi and Hinglish**, with natural turn-taking and barge-in. She verifies callers before touching their bookings, never says "booked" unless the database confirms it, and hands over to staff with a summary (or books a callback when nobody is free). A dashboard shows every booking, handoff and call's latency and **cost per resolved call**, and an **Improve** page turns unanswered questions into knowledge-base fixes that staff validate, approve and can roll back.
 
 Everything runs on free tiers: **LiveKit Agents** (voice pipeline), **Deepgram Nova-3** (speech to text), **Groq** GPT-OSS 20B for simple turns and GPT-OSS 120B for bookings, **Cartesia Sonic** or **ElevenLabs Flash** (speech), **FastAPI + SQLite** (clinic data), an **MCP server** for clinic tools, and **Next.js** (call page, dashboard, Improve page).
@@ -175,9 +177,9 @@ Everything is in `.env` (see [.env.example](.env.example) for all options):
 - **Dashboard**: `SEED_SAMPLE_DATA` (sample calls on a fresh database, default true), `USD_TO_INR` (rupee rate for costs, default 88).
 - **Behaviour**: `MAX_CALL_MINUTES`, `ENABLE_THINKING_SOUND`, `ENABLE_NOISE_CANCELLATION`.
 
-## Public deployment (from GitHub)
+## Public deployment
 
-Every push to `main` deploys the web app to **Vercel** and the clinic API plus voice agent to a free **Hugging Face Space** (Docker). The voice agent is a long-running worker, which Vercel can't host. One-time setup, about 15 minutes: [docs/deploy.md](docs/deploy.md).
+The web app runs on **Vercel** and the clinic API plus voice agent run in one Docker container on an **AWS EC2** instance, behind **Caddy** for free HTTPS (`<ip>.sslip.io`). The voice agent is a long-running worker, which Vercel can't host. Setup and redeploys: [docs/deploy.md](docs/deploy.md).
 
 ## Phone calls (optional)
 
