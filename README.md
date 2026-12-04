@@ -175,7 +175,7 @@ Everything is in `.env` (see [.env.example](.env.example) for all options):
 - **Routing and tools**: `LLM_ROUTING` (`auto` or `off`), `GROQ_FAST_MODEL`, `USE_MCP`, `HISTORY_MAX_ITEMS` (conversation items sent to the LLM, default 12), `GROQ_TPM_LIMIT`, `GROQ_EXTRA_MODELS` and `LLM_MAX_WAIT_S` (free-tier pacing, below), and `HUMAN_TRANSFER_NUMBER` for live transfers on phone calls.
 - **Security**: set `DASHBOARD_TOKEN` before the API is reachable from another machine (see [docs/security.md](docs/security.md)).
 - **Dashboard**: `SEED_SAMPLE_DATA` (sample calls on a fresh database, default true), `USD_TO_INR` (rupee rate for costs, default 88).
-- **Behaviour**: `MAX_CALL_MINUTES`, `ENABLE_THINKING_SOUND`, `ENABLE_NOISE_CANCELLATION`.
+- **Behaviour**: `MAX_CALL_MINUTES`, `ENABLE_THINKING_SOUND`, `ENABLE_NOISE_CANCELLATION` (phone calls), `ENABLE_NOISE_CANCELLATION_WEB` (off: browsers already suppress noise).
 
 ## Public deployment
 

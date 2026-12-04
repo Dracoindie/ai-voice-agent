@@ -72,6 +72,9 @@ class Settings:
     elevenlabs_voice: str = field(default_factory=lambda: _env("ELEVEN_VOICE_ID"))
 
     noise_cancellation: bool = field(default_factory=lambda: _bool("ENABLE_NOISE_CANCELLATION", True))
+    # Browsers already suppress noise on the mic track; BVC on top costs agent CPU
+    # (a lot on a small server) for little gain, so web calls skip it by default.
+    noise_cancellation_web: bool = field(default_factory=lambda: _bool("ENABLE_NOISE_CANCELLATION_WEB", False))
     thinking_sound: bool = field(default_factory=lambda: _bool("ENABLE_THINKING_SOUND", True))
     max_call_minutes: int = field(default_factory=lambda: int(_env("MAX_CALL_MINUTES", "10")))
     # Knowledge-base and read-only tools come from the clinic MCP server (/mcp);

@@ -58,7 +58,8 @@ log = logging.getLogger("voice_agent")
 
 def prewarm(proc: JobProcess) -> None:
     # Loaded once per worker process so calls start without model-loading delay.
-    proc.userdata["vad"] = silero.VAD.load(min_silence_duration=0.35)
+    # 0.5 s: a caller reading out a phone number in groups pauses ~0.4 s between them
+    proc.userdata["vad"] = silero.VAD.load(min_silence_duration=0.5)
 
 
 server = AgentServer(setup_fnc=prewarm)
@@ -79,7 +80,7 @@ def _turn_detector() -> Any:
 def turn_handling_options() -> dict[str, Any]:
     return {
         "turn_detection": _turn_detector(),
-        "endpointing": {"min_delay": 0.4, "max_delay": 2.5},
+        "endpointing": {"min_delay": 0.5, "max_delay": 3.0},
         # Barge-in: the caller can talk over the agent at any time. Short noises
         # ("hmm", a cough) that turn out not to be speech resume the agent.
         "interruption": {
@@ -93,7 +94,7 @@ def turn_handling_options() -> dict[str, Any]:
     }
 
 
-def _noise_cancellation(enabled: bool):
+def _noise_cancellation(enabled: bool, web: bool = False):
     if not enabled:
         return None
     try:
@@ -105,7 +106,7 @@ def _noise_cancellation(enabled: bool):
         kind = getattr(params.participant, "kind", None)
         if kind == rtc.ParticipantKind.PARTICIPANT_KIND_SIP:
             return noise_cancellation.BVCTelephony()
-        return noise_cancellation.BVC()
+        return noise_cancellation.BVC() if web else None
 
     return select
 
@@ -320,7 +321,7 @@ async def entrypoint(ctx: JobContext) -> None:
         agent=agent,
         room=ctx.room,
         room_options=room_io.RoomOptions(
-            audio_input=room_io.AudioInputOptions(noise_cancellation=_noise_cancellation(s.noise_cancellation)),
+            audio_input=room_io.AudioInputOptions(noise_cancellation=_noise_cancellation(s.noise_cancellation, s.noise_cancellation_web)),
             close_on_disconnect=True,
             delete_room_on_close=True,
         ),

@@ -16,11 +16,21 @@ from shared.config import Settings
 
 log = logging.getLogger("voice_agent.providers")
 
-# Keyterms boost recognition of words Deepgram might otherwise mishear.
+# Keyterms boost recognition of words Deepgram might otherwise mishear. Callers
+# usually say only the surname ("Doctor Mehta"), so surnames are listed on their
+# own too, plus the Devanagari spelling for Hindi callers. scripts/stt_check.py
+# measures the effect (with vs. without).
+_DOCTORS = [
+    ("Ananya Rao", "राव"), ("Vikram Mehta", "मेहता"), ("Priya Nair", "नायर"),
+    ("Arjun Singh", "सिंह"), ("Kavita Iyer", "अय्यर"), ("Rohan Kapoor", "कपूर"),
+    ("Sana Qureshi", "क़ुरैशी"),
+]
 CLINIC_KEYTERMS = [
-    "appointment", "reschedule", "cardiologist", "dermatologist", "pediatrician",
-    "gynecologist", "orthopedic", "ENT", "Ananya Rao", "Vikram Mehta", "Priya Nair",
-    "Arjun Singh", "Kavita Iyer", "Rohan Kapoor", "Sana Qureshi",
+    "Sunrise Clinic", "appointment", "reschedule", "cancel", "callback",
+    "cardiologist", "dermatologist", "pediatrician", "gynecologist", "orthopedic", "ENT",
+    "general physician",
+    *[name for full, _ in _DOCTORS for name in (full, full.split()[-1])],
+    *[hi for _, hi in _DOCTORS],
 ]
 
 
@@ -75,8 +85,9 @@ def build_stt(s: Settings) -> lk_stt.STT:
         punctuate=True,
         filler_words=s.stt_language.startswith("en"),  # "uh/um" detection is English-only
         endpointing_ms=25,
-        # keyterm prompting is only used for English-only models, where it is supported everywhere
-        **({"keyterm": CLINIC_KEYTERMS} if s.stt_model.startswith("nova-3") and s.stt_language.startswith("en") else {}),
+        # Nova-3 accepts keyterms with language="multi" too (checked with
+        # scripts/stt_check.py: doctor names 4/10 -> 8/10 heard correctly).
+        **({"keyterm": CLINIC_KEYTERMS} if s.stt_model.startswith("nova-3") else {}),
     )
 
 
