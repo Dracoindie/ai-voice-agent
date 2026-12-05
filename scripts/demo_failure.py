@@ -84,7 +84,18 @@ async def run(api: str) -> int:
     clinic_log.setLevel(logging.WARNING)
     clinic_log.propagate = False
     logging.getLogger("voice_agent.receptionist").disabled = True
-    agent = Receptionist("demo", client)
+    class DemoReceptionist(Receptionist):
+        """The real agent tools, run outside a live LiveKit session (no conversation history)."""
+
+        @property
+        def session(self):  # type: ignore[override]
+            from types import SimpleNamespace
+
+            from livekit.agents.llm import ChatContext
+
+            return SimpleNamespace(history=ChatContext.empty())
+
+    agent = DemoReceptionist("demo", client)
     made: list[str] = []
 
     async def book_via_agent_tool(state: CallState, slot: dict) -> str:
